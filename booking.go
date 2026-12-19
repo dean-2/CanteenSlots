@@ -1,0 +1,190 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"io"
+	"mime"
+	"net/http"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
+)
+
+type repository interface {
+	read(context.Context, string) (item, error)
+	commit(context.Context, request, string, int64) error
+}
+type app struct {
+	repo repository
+	now  func() time.Time
+}
+type request struct {
+	RequestID string `json:"requestId"`
+	SlotID    string `json:"slotId"`
+}
+type result struct {
+	request
+	Status string `json:"status"`
+	Code   string `json:"pickupCode,omitempty"`
+}
+type slot struct {
+	ID        string `json:"slotId"`
+	Start     int64  `json:"startsAt"`
+	End       int64  `json:"endsAt"`
+	Remaining int64  `json:"remaining"`
+	Open      bool   `json:"open"`
+}
+
+func decodeSlot(row item, id string, now int64) (slot, bool) {
+	active, ok := row["open"].(*types.AttributeValueMemberBOOL)
+	start, end, left := integer(row, "startsAt"), integer(row, "endsAt"), integer(row, "remaining")
+	if !ok || value(row, "pk") != "SLOT#"+id || value(row, "slotId") != id || start <= 0 || end <= start || left < 0 || left > integer(row, "capacity") {
+		return slot{}, false
+	}
+	return slot{id, start, end, left, active.Value && start > now}, true
+}
+
+func respond(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	if status == 503 {
+		w.Header().Set("Retry-After", "2")
+	}
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(v)
+}
+
+func (a app) list(w http.ResponseWriter, r *http.Request) {
+	slots := []slot{}
+	for _, id := range windows {
+		row, err := a.repo.read(r.Context(), "SLOT#"+id)
+		window, ok := decodeSlot(row, id, a.now().Unix())
+		if err != nil || !ok {
+			respond(w, 503, map[string]string{"status": "UNAVAILABLE"})
+			return
+		}
+		slots = append(slots, window)
+	}
+	respond(w, 200, map[string]any{"stall": "Frostbite Kitchen", "item": "Hot masala noodles", "quantity": 1, "slots": slots})
+}
+
+var uuid = regexp.MustCompile("^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
+var slotID = regexp.MustCompile("^[0-9]{8}-[0-9]{4}$")
+
+func (a app) book(w http.ResponseWriter, h *http.Request) {
+	var r request
+	d := json.NewDecoder(http.MaxBytesReader(w, h.Body, 2048))
+	d.DisallowUnknownFields()
+	media, _, _ := mime.ParseMediaType(h.Header.Get("Content-Type"))
+	if media != "application/json" || d.Decode(&r) != nil || d.Decode(new(any)) != io.EOF {
+		respond(w, 400, result{Status: "INVALID_REQUEST"})
+		return
+	}
+	r.RequestID = strings.ToLower(r.RequestID)
+	r.SlotID = strings.TrimSpace(r.SlotID)
+	if !uuid.MatchString(r.RequestID) || !slotID.MatchString(r.SlotID) {
+		respond(w, 400, result{Status: "INVALID_REQUEST"})
+		return
+	}
+	status, body := a.reserve(h.Context(), r)
+	respond(w, status, body)
+}
+
+func (a app) reserve(ctx context.Context, r request) (int, result) {
+	retry := result{r, "RETRY_SAME_REQUEST", ""}
+	resolve := func(ctx context.Context) (int, result) {
+		row, err := a.repo.read(ctx, bookingKey(ctx, r.RequestID))
+		if err != nil {
+			return 503, retry
+		}
+		if row == nil {
+			return 0, result{}
+		}
+		if value(row, "requestId") != r.RequestID || value(row, "pickupCode") == "" || value(row, "slotId") == "" {
+			return 503, retry
+		}
+		if value(row, "slotId") != r.SlotID {
+			return 409, result{r, "REQUEST_ID_CONFLICT", ""}
+		}
+		return 200, result{r, "REPLAYED", value(row, "pickupCode")}
+	}
+	if status, res := resolve(ctx); status != 0 {
+		return status, res
+	}
+	row, err := a.repo.read(ctx, "SLOT#"+r.SlotID)
+	if err != nil {
+		return 503, retry
+	}
+	if row == nil {
+		return 404, result{r, "SLOT_NOT_FOUND", ""}
+	}
+	now := a.now().Unix()
+	window, ok := decodeSlot(row, r.SlotID, now)
+	if !ok {
+		return 503, retry
+	}
+	if !window.Open {
+		if status, res := resolve(ctx); status != 0 {
+			return status, res
+		}
+		return 409, result{r, "SLOT_CLOSED", ""}
+	}
+	// Even a zero count must go through the conditional transaction.
+	code := rand.Text()[:8]
+	err = a.repo.commit(ctx, r, code, now)
+	if err == nil {
+		return 201, result{r, "BOOKED", code}
+	}
+	// The HTTP caller may already have disconnected after a successful commit.
+	recovery, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+	if status, res := resolve(recovery); status != 0 {
+		return status, res
+	}
+	var canceled *types.TransactionCanceledException
+	count := 2
+	if owner(ctx) != "" {
+		count = 3
+		active, e := a.repo.read(recovery, activeKey(ctx))
+		if e != nil {
+			return 503, retry
+		}
+		if active != nil {
+			if value(active, "requestId") == r.RequestID {
+				return 503, retry
+			}
+			return 409, result{r, "ACTIVE_ORDER", ""}
+		}
+	}
+	if errors.As(err, &canceled) && len(canceled.CancellationReasons) == count {
+		reasons := canceled.CancellationReasons
+		if aws.ToString(reasons[0].Code) == "ConditionalCheckFailed" && aws.ToString(reasons[1].Code) == "None" && (count == 2 || aws.ToString(reasons[2].Code) == "None") {
+			failed, valid := decodeSlot(reasons[0].Item, r.SlotID, now)
+			if valid && !failed.Open {
+				return 409, result{r, "SLOT_CLOSED", ""}
+			}
+			if valid && failed.Remaining == 0 {
+				return 409, result{r, "SLOT_FULL", ""}
+			}
+		}
+	}
+	return 503, retry
+}
+
+func (a app) routes() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Write(page)
+	})
+	mux.HandleFunc("GET /api/slots", a.list)
+	mux.HandleFunc("POST /api/bookings", a.book)
+	return http.NewCrossOriginProtection().Handler(mux)
+}

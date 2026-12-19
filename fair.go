@@ -1,0 +1,242 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	_ "embed"
+	"encoding/json"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
+	"golang.org/x/crypto/bcrypt"
+	"io"
+	"net/http"
+	"os"
+	"strings"
+	"sync"
+	"time"
+)
+
+type identityKey struct{}
+
+func owner(c context.Context) string { u, _ := c.Value(identityKey{}).(string); return u }
+func bookingKey(c context.Context, id string) string {
+	if u := owner(c); u != "" {
+		return "BOOKING#" + u + "#" + id
+	}
+	return "BOOKING#" + id
+}
+func activeKey(c context.Context) string { return "ACTIVE#" + owner(c) + "#frostbite" }
+
+type session struct {
+	user  string
+	until time.Time
+}
+type fair struct {
+	store
+	mu        sync.Mutex
+	sessions  map[string]session
+	passwords map[string][]byte
+	push      *alerts
+}
+
+var roles = map[string]string{"asha": "student", "dev": "student", "mira": "manager", "ravi": "kitchen", "tara": "pickup"}
+
+func newFair(s store) *fair {
+	f := &fair{store: s, sessions: map[string]session{}, passwords: map[string][]byte{}, push: newAlerts()}
+	for name := range roles {
+		pass := os.Getenv("CANTEEN_" + strings.ToUpper(name) + "_PASSWORD")
+		if pass == "" {
+			pass = name + "-snow26"
+		}
+		hash, err := bcrypt.GenerateFromPassword([]byte(pass), bcrypt.DefaultCost)
+		if err != nil {
+			panic(err)
+		}
+		f.passwords[name] = hash
+	}
+	return f
+}
+func fail(w http.ResponseWriter, n int, msg string) { respond(w, n, map[string]string{"error": msg}) }
+func parse(w http.ResponseWriter, r *http.Request, v any) bool {
+	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192))
+	d.DisallowUnknownFields()
+	if r.Header.Get("Content-Type") != "application/json" || d.Decode(v) != nil || d.Decode(new(any)) != io.EOF {
+		fail(w, 400, "Invalid request")
+		return false
+	}
+	return true
+}
+
+//go:embed sw.js
+var worker []byte
+
+//go:embed app.js
+var script []byte
+
+func (f *fair) routes(staff bool) http.Handler {
+	cookie := "student_" + f.table
+	if staff {
+		cookie = "staff_" + f.table
+	}
+	a := app{f.store, time.Now}
+	return http.NewCrossOriginProtection().Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		path := r.Method + " " + r.URL.Path
+		switch path {
+		case "GET /":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.Write(page)
+			return
+		case "GET /app.js", "GET /sw.js":
+			w.Header().Set("Content-Type", "text/javascript")
+			if r.URL.Path == "/app.js" {
+				w.Write(script)
+			} else {
+				w.Write(worker)
+			}
+			return
+		}
+		ck, _ := r.Cookie(cookie)
+		var token string
+		if ck != nil {
+			token = ck.Value
+		}
+		f.mu.Lock()
+		ss := f.sessions[token]
+		if !ss.until.After(time.Now()) {
+			delete(f.sessions, token)
+			ss = session{}
+		}
+		f.mu.Unlock()
+		user := ss.user
+		switch path {
+		case "GET /api/session":
+			respond(w, 200, map[string]any{"user": user, "role": roles[user], "staff": staff, "publicKey": f.push.public, "event": f.table, "demo": !managed()})
+			return
+		case "POST /api/login":
+			var in struct{ User, Password string }
+			if !parse(w, r, &in) {
+				return
+			}
+			hash, ok := f.passwords[in.User]
+			if !ok || staff != (roles[in.User] != "student") || bcrypt.CompareHashAndPassword(hash, []byte(in.Password)) != nil {
+				fail(w, 401, "Check your account and password")
+				return
+			}
+			fresh := rand.Text()
+			f.mu.Lock()
+			delete(f.sessions, token)
+			f.sessions[fresh] = session{in.User, time.Now().Add(8 * time.Hour)}
+			f.mu.Unlock()
+			f.push.remove(token)
+			http.SetCookie(w, &http.Cookie{Name: cookie, Value: fresh, HttpOnly: true, SameSite: http.SameSiteStrictMode, Path: "/", MaxAge: 28800})
+			respond(w, 200, true)
+			return
+		case "POST /api/logout":
+			f.mu.Lock()
+			delete(f.sessions, token)
+			f.mu.Unlock()
+			f.push.remove(token)
+			http.SetCookie(w, &http.Cookie{Name: cookie, Path: "/", MaxAge: -1, HttpOnly: true})
+			respond(w, 200, true)
+			return
+		}
+		if user == "" {
+			fail(w, 401, "Please sign in")
+			return
+		}
+		ctx := context.WithValue(r.Context(), identityKey{}, user)
+		switch path {
+		case "GET /api/board":
+			f.board(ctx, w)
+			return
+		case "GET /api/slots":
+			a.list(w, r)
+			return
+		case "POST /api/bookings":
+			if !staff {
+				a.book(w, r.WithContext(ctx))
+				return
+			}
+		case "POST /api/action":
+			if staff {
+				f.action(ctx, w, r)
+				return
+			}
+		case "POST /api/alerts":
+			if !staff {
+				f.push.subscribe(w, r, token, user, ss.until)
+				return
+			}
+		}
+		fail(w, 403, "Access denied")
+	}))
+}
+
+type windowView struct {
+	slot
+	Capacity, Revision, Delay int64
+	Paused                    bool
+}
+type orderView struct {
+	ID, Student, Slot, State, Code string
+	Created, Revision              int64
+}
+type entry struct {
+	Actor, Action, Target, Change string
+	At                            int64
+}
+
+func rev(row item) int64 { return max(0, integer(row, "revision")) }
+func (f *fair) scan(ctx context.Context) ([]item, error) {
+	var rows []item
+	pages := dynamodb.NewScanPaginator(f.db, &dynamodb.ScanInput{TableName: &f.table, ConsistentRead: aws.Bool(true)})
+	for pages.HasMorePages() {
+		p, e := pages.NextPage(ctx)
+		if e != nil {
+			return nil, e
+		}
+		rows = append(rows, p.Items...)
+	}
+	return rows, nil
+}
+func (f *fair) board(ctx context.Context, w http.ResponseWriter) {
+	rows, e := f.scan(ctx)
+	if e != nil {
+		fail(w, 503, "Could not refresh. Try again.")
+		return
+	}
+	user := owner(ctx)
+	role := roles[user]
+	slots := []windowView{}
+	orders := []orderView{}
+	events := []entry{}
+	for _, row := range rows {
+		pk := value(row, "pk")
+		switch {
+		case strings.HasPrefix(pk, "SLOT#"):
+			s, ok := decodeSlot(row, value(row, "slotId"), time.Now().Unix())
+			if !ok {
+				fail(w, 503, "Invalid window")
+				return
+			}
+			slots = append(slots, windowView{s, integer(row, "capacity"), rev(row), max(0, integer(row, "delay")), !row["open"].(*types.AttributeValueMemberBOOL).Value})
+		case strings.HasPrefix(pk, "BOOKING#"):
+			u := value(row, "owner")
+			if u == "" || role == "student" && u != user {
+				continue
+			}
+			code := ""
+			if u == user {
+				code = value(row, "pickupCode")
+			}
+			orders = append(orders, orderView{value(row, "requestId"), u, value(row, "slotId"), value(row, "state"), code, integer(row, "createdAt"), rev(row)})
+		case role == "manager" && strings.HasPrefix(pk, "AUDIT#"):
+			events = append(events, entry{value(row, "actor"), value(row, "action"), value(row, "target"), value(row, "change"), integer(row, "at")})
+		}
+	}
+	respond(w, 200, map[string]any{"slots": slots, "orders": orders, "events": events, "user": user})
+}

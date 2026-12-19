@@ -1,0 +1,9 @@
+services:
+  db:
+    image: extenddb/extenddb-dev@sha256:b54de2f2fe4eb267a047ab6fa3c5ef440fefb44153e4ed723118379c1081f62d
+    ports:
+      - "127.0.0.1:18080:18080"
+    volumes:
+      - fair:/var/lib/extenddb
+volumes:
+  fair:

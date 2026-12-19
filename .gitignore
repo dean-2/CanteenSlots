@@ -1,0 +1,14 @@
+*.exe
+*.test
+*.out
+.env
+.env.*
+*.db
+*.sqlite*
+*.log
+.idea/
+.vscode/
+node_modules/
+*.zip
+artifacts/
+push.json
