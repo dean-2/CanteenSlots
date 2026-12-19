@@ -16,7 +16,12 @@ type change struct {
 	Revision, Amount, Remaining       int64
 }
 
-var permission = map[string]string{"pause": "manager", "resume": "manager", "capacity": "manager", "delay": "kitchen", "ready": "kitchen", "collect": "pickup"}
+var operatorActions = map[string]bool{"pause": true, "resume": true, "capacity": true, "delay": true, "ready": true, "collect": true}
+
+func matchesCode(row item, submitted string) bool {
+	expected := value(row, "pickupCode")
+	return expected != "" && strings.ToUpper(strings.TrimSpace(submitted)) == expected
+}
 
 func (f *fair) action(ctx context.Context, w http.ResponseWriter, r *http.Request) {
 	var c change
@@ -24,7 +29,7 @@ func (f *fair) action(ctx context.Context, w http.ResponseWriter, r *http.Reques
 		return
 	}
 	user := owner(ctx)
-	if permission[c.Action] != roles[user] {
+	if roles[user] != "canteen" || !operatorActions[c.Action] {
 		fail(w, 403, "Role cannot perform this action")
 		return
 	}
@@ -50,9 +55,21 @@ func (f *fair) action(ctx context.Context, w http.ResponseWriter, r *http.Reques
 		}
 		if value(row, "fingerprint") != fingerprint {
 			fail(w, 409, "Action ID already used")
-		} else {
-			respond(w, 200, true)
+			return true
 		}
+		// Verify retries against the retained booking without putting codes in audits.
+		if c.Action == "collect" {
+			booking, err := f.read(ctx, pk)
+			if err != nil || booking == nil {
+				fail(w, 503, "Retry this action")
+				return true
+			}
+			if !matchesCode(booking, c.Code) {
+				fail(w, 409, "Action ID already used")
+				return true
+			}
+		}
+		respond(w, 200, true)
 		return true
 	}
 	if replay() {
@@ -118,7 +135,7 @@ func (f *fair) action(ctx context.Context, w http.ResponseWriter, r *http.Reques
 		prev, next := "Reserved", "Ready"
 		if c.Action == "collect" {
 			prev, next = "Ready", "Collected"
-			if c.Code == "" || strings.ToUpper(strings.TrimSpace(c.Code)) != value(row, "pickupCode") {
+			if !matchesCode(row, c.Code) {
 				fail(w, 400, "Pickup code does not match")
 				return
 			}

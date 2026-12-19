@@ -22,10 +22,12 @@ type alerts struct {
 	sync.Mutex
 	public, private string
 	devices         map[string]device
+	send            func(context.Context, device, string) (int, error)
 }
 
 func newAlerts() *alerts {
 	a := &alerts{devices: map[string]device{}}
+	a.send = a.sendPush
 	dir, e := os.UserConfigDir()
 	if e != nil {
 		return a
@@ -118,16 +120,23 @@ func (f *fair) notify(c change) {
 		} else if id != c.Target || value(row, "state") != "Ready" {
 			continue
 		}
-		client := &http.Client{Timeout: 6 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-		resp, e := webpush.SendNotificationWithContext(ctx, []byte(msg), &d.sub, &webpush.Options{Subscriber: "demo@example.com", HTTPClient: client, VAPIDPublicKey: a.public, VAPIDPrivateKey: a.private, TTL: 300, Urgency: webpush.UrgencyHigh})
-		if e != nil {
+		status, err := a.send(ctx, d, msg)
+		if err != nil {
 			log.Print("Push unavailable. Tracking remains active.")
 			continue
 		}
-		resp.Body.Close()
-		log.Printf("Push service HTTP %d", resp.StatusCode)
-		if resp.StatusCode == 404 || resp.StatusCode == 410 {
+		log.Printf("Push service HTTP %d", status)
+		if status == 404 || status == 410 {
 			a.remove(k)
 		}
 	}
+}
+func (a *alerts) sendPush(ctx context.Context, d device, msg string) (int, error) {
+	client := &http.Client{Timeout: 6 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, e := webpush.SendNotificationWithContext(ctx, []byte(msg), &d.sub, &webpush.Options{Subscriber: "demo@example.com", HTTPClient: client, VAPIDPublicKey: a.public, VAPIDPrivateKey: a.private, TTL: 300, Urgency: webpush.UrgencyHigh})
+	if e != nil {
+		return 0, e
+	}
+	resp.Body.Close()
+	return resp.StatusCode, nil
 }

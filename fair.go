@@ -40,7 +40,7 @@ type fair struct {
 	push      *alerts
 }
 
-var roles = map[string]string{"asha": "student", "dev": "student", "mira": "manager", "ravi": "kitchen", "tara": "pickup"}
+var roles = map[string]string{"asha": "student", "dev": "student", "canteen": "canteen"}
 
 func newFair(s store) *fair {
 	f := &fair{store: s, sessions: map[string]session{}, passwords: map[string][]byte{}, push: newAlerts()}
@@ -111,6 +111,10 @@ func (f *fair) routes(staff bool) http.Handler {
 			ss = session{}
 		}
 		f.mu.Unlock()
+		// Both portals share a session store. A cookie name alone cannot authorize a portal.
+		if ss.user != "" && staff != (roles[ss.user] == "canteen") {
+			token, ss = "", session{}
+		}
 		user := ss.user
 		switch path {
 		case "GET /api/session":
@@ -230,11 +234,11 @@ func (f *fair) board(ctx context.Context, w http.ResponseWriter) {
 				continue
 			}
 			code := ""
-			if u == user {
+			if role == "student" && u == user {
 				code = value(row, "pickupCode")
 			}
 			orders = append(orders, orderView{value(row, "requestId"), u, value(row, "slotId"), value(row, "state"), code, integer(row, "createdAt"), rev(row)})
-		case role == "manager" && strings.HasPrefix(pk, "AUDIT#"):
+		case role == "canteen" && strings.HasPrefix(pk, "AUDIT#"):
 			events = append(events, entry{value(row, "actor"), value(row, "action"), value(row, "target"), value(row, "change"), integer(row, "at")})
 		}
 	}

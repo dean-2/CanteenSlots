@@ -16,6 +16,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"regexp"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -30,6 +31,19 @@ func fixture(t *testing.T, name string) store {
 	db, err := newStore()
 	if err != nil {
 		t.Fatal(err)
+	}
+	// Only the named persistence probe can use a disposable loopback container.
+	if port := os.Getenv("CANTEEN_TEST_PORT"); name != "" && port != "" {
+		n, err := strconv.ParseUint(port, 10, 16)
+		if err != nil || n < 1024 {
+			t.Fatal("invalid local persistence port")
+		}
+		cfg, err := localConfig()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.BaseEndpoint = aws.String(fmt.Sprintf("http://127.0.0.1:%d", n))
+		db = dynamodb.NewFromConfig(cfg)
 	}
 	s := store{db, name}
 	if name == "" {
@@ -190,7 +204,7 @@ func TestLostResponse(t *testing.T) {
 		t.Fatalf("recovery %+v %+v", a, b)
 	}
 	verify(t, s, first, 0, 1)
-	t.Log("lost response recovered, same pickup code", a.Code, b.Code)
+	t.Log("lost response recovered, same pickup code")
 }
 func TestUnknownOutcome(t *testing.T) {
 	s := fixture(t, "")
@@ -255,17 +269,25 @@ func TestPersistence(t *testing.T) {
 		t.Fatal("invalid persistence test table")
 	}
 	s := fixture(t, name)
-	got := post(server(t, s), request{one, first})
+	ctx := context.WithValue(t.Context(), identityKey{}, "asha")
+	status, got := (app{s, clock}).reserve(ctx, request{one, first})
 	want := os.Getenv("CANTEEN_EXPECT_CODE")
 	if want == "" {
-		if got.http != 201 || got.Code == "" {
-			t.Fatal(got)
+		if status != 201 || got.Code == "" {
+			t.Fatal("failed to reserve before restart")
 		}
 		fmt.Println("StoredCode=" + got.Code)
-	} else if got.http != 200 || got.Code != want {
-		t.Fatalf("restart failed %+v", got)
+	} else if status != 200 || got.Status != "REPLAYED" || got.Code != want {
+		t.Fatal("failed to recover after restart")
 	}
-	verify(t, s, first, 0, 1)
+	active, err := s.read(ctx, activeKey(ctx))
+	if err != nil || value(active, "requestId") != one {
+		t.Fatal("missing active claim")
+	}
+	slot, err := s.read(ctx, "SLOT#"+first)
+	if err != nil || integer(slot, "remaining") != 0 {
+		t.Fatal("invalid remaining after reservation")
+	}
 	if want != "" {
 		if _, err := s.db.DeleteTable(t.Context(), &dynamodb.DeleteTableInput{TableName: &name}); err != nil {
 			t.Fatal(err)
