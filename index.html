@@ -1,133 +1,662 @@
 <!doctype html>
 <html lang="en">
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Canteen Slots · Campus Winter Fair</title>
-<style>
-*{box-sizing:border-box}
-:root{--ink:#132f36;--red:#b33621;--line:#d7ddcf}
-body{margin:0;background:#f7f6ee;color:var(--ink);font:16px/1.5 "Segoe UI",sans-serif}
-main{width:min(940px,92%);margin:auto;padding-bottom:32px}
-header,.row,button,.brand,.fair{display:flex;align-items:center;justify-content:space-between;gap:10px}
-header{padding:26px 0}
-.brand{font-weight:800;letter-spacing:-1px;font-size:24px}
-.fair{font-size:14px;font-weight:600}
-.hero{background:#c9e5df;border-radius:26px;overflow:hidden;position:relative;isolation:isolate}
-.art{position:absolute;width:58%;height:100%;right:0;bottom:0;z-index:-1}
-.copy{padding:42px 5%}
-.tag{font-weight:750;letter-spacing:2px;text-transform:uppercase;font-size:12px}
-h1,h2,p{margin:0}
-h1{font: bold clamp(52px,7.4vw,82px)/.94 Georgia,serif;letter-spacing:-.055em;margin:17px 0 23px}
-.copy p{font-size:16px;font-weight:550}
-section{margin:32px 0 0}
-h2{font-size:27px;letter-spacing:-1px;line-height:1.2}
-.date,footer{color:#466268;font-size:14px}
-#choices{display:grid;grid-template-columns:repeat(2,1fr);gap:16px;margin-top:18px}
-button{font:inherit;cursor:pointer;border:0;color:inherit;text-align:left;background:white;border-radius:18px;padding:22px 24px;border:1px solid var(--line);box-shadow:0 3px 0 #16323112;transition:transform .15s,border-color .15s}
-button:hover:enabled{transform:translateY(-2px);border-color:var(--red)}
-button:focus-visible{outline:3px solid #14756c;outline-offset:3px}
-button:disabled{cursor:default;opacity:.65}
-.time{display:block;font-weight:750;font-size:24px;letter-spacing:-.6px}
-small{display:block;font-size:14px;font-weight:600;color:#21675a;margin-top:4px}
-.last{color:var(--red)}
-.action{background:var(--red);color:white;border-radius:30px;padding:11px 18px;font-weight:650;font-size:15px;white-space:nowrap}
-#status:not(:empty){margin-top:18px;padding:18px 22px;border-radius:16px;background:#f8e3cb}
-#status.done{background:#d6ebdf}
-strong{display:block;font-size:clamp(28px,5vw,42px);letter-spacing:4px}
-footer{margin-top:24px;text-align:center}
-@media(max-width:750px){
-#choices{grid-template-columns:1fr;gap:12px}
-.row{align-items:start;flex-direction:column;gap:6px}
-header{padding:17px 0}.brand{font-size:20px}.fair{font-size:12px}
-.copy{padding:24px 6% 0}.art{position:relative;display:block;width:100%;height:auto;margin:0}
-h1{font-size:clamp(40px,9vw,58px);margin:10px 0}.copy p{font-size:14px}
-h1 br{display:none}section{margin-top:20px}h2{font-size:24px}
-button{padding:15px}.time{font-size:21px}.action{padding:10px 15px}
-}
-@media(max-width:420px){.fair svg{display:none}.fair{max-width:82px;line-height:1.2;text-align:right}}
-[hidden]{display:none!important}
-nav,.line,.controls{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
-nav,.line{justify-content:space-between}
-nav{margin:0 0 16px}
-button,input,select{font:inherit}
-input,select{border:1px solid #bdcfc7;background:#fff;color:inherit;border-radius:12px;padding:11px;max-width:100%;min-width:0}
-button{padding:10px 16px;border-radius:12px;font-weight:650;justify-content:center}
-button.primary{background:#ad3722;color:white;border-color:#ad3722}
-button.green{background:#175b50;color:white;border-color:#175b50}
-.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:16px;margin:16px 0}
-.panel{background:#fff;border:1px solid var(--line);border-radius:20px;padding:22px;margin:14px 0}
-.grid .panel{margin:0}
-.panel p,.panel .controls{margin-top:12px}
-.controls input{width:95px}
-.controls input.code{width:160px;text-transform:uppercase}
-h3{font-size:21px;letter-spacing:-.5px;margin:0}
-label{display:grid;gap:6px;font-weight:600;font-size:14px}
-.pill{display:inline-block;border-radius:30px;background:#dff1e8;color:#135648;padding:5px 12px;font-size:14px;font-weight:700}
-.warm{background:#ffebcf;color:#873312}
-.ticket{border:2px solid #478675;background:#effaf4}
-.ticket strong{font-family:monospace}
-.rule{border-top:1px dashed #bccec6;margin:16px 0;padding-top:14px}
-#login{display:grid;grid-template-columns:1fr 1fr auto;align-items:end;gap:14px}
-#login h2,#login p{grid-column:1/-1;margin:0}
-#status:empty{display:none}
-#status:not(:empty){margin:10px 0}
-#status button{display:inline-flex;margin-left:12px}
-#board h2{margin:22px 0 12px}
-.compact .copy{padding:21px 5%}
-.compact h1{font-size:40px;margin:8px 0}
-.compact h1 br{display:none}
-.compact .art{width:34%}
-.compact .copy p{display:none}
-meter{width:100%;height:16px;accent-color:#257859;margin-top:10px}
-@media(max-width:750px){
- #login{grid-template-columns:1fr}.panel{padding:16px}
- .hero .art{position:absolute;width:42%;height:auto}
- .copy{padding:22px 5%;min-height:154px;width:71%}
- .copy h1,.compact h1{font-size:clamp(28px,7vw,42px);margin:7px 0}
- .copy p{max-width:74%;font-size:12px}
- .compact .copy{min-height:0}.tag{font-size:10px}
- nav{font-size:14px}button{padding:10px 12px}
- .time{font-size:20px}.controls{gap:8px}
-}
-</style>
-<main>
-<header><div class="brand"><svg width="38" height="38" viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" rx="12" fill="#b33621"/><path d="M6 20H34Q31 32 20 32T6 20" fill="#fff5dc"/><path d="M14 16q-3-3 0-7m6 7q-3-3 0-9m6 9q-3-3 0-7" fill="none" stroke="#fff5dc" stroke-width="2.5" stroke-linecap="round"/></svg>Canteen Slots</div>
-<div class="fair"><svg width="22" height="22" viewBox="-12 -12 24 24" aria-hidden="true"><g stroke="currentColor" stroke-width="1.6" fill="none"><path id="ice" d="M0-11V11M-3-8L0-5 3-8M-3 8L0 5 3 8"/><use href="#ice" transform="rotate(60)"/><use href="#ice" transform="rotate(120)"/></g></svg>Campus Winter Fair</div></header>
-<nav hidden></nav><div class="hero">
-<div class="copy"><div class="tag">Frostbite Kitchen</div><h1>Hot masala <br>noodles</h1><p>One bowl per booking · Skip the queue</p></div>
-<svg class="art" viewBox="0 0 530 330" preserveAspectRatio="xMaxYMax meet" aria-hidden="true">
-<defs>
-<g id="pine"><path fill="#55948a" d="M0 0L-26 61H-17L-42 116H42L17 61H26Z"/><path fill="#f7f6ee" d="M0 0L-15 36 0 30 15 36Z"/></g>
-<path id="noodle" d="M0 0q-6 16 0 33t0 34t0 30" stroke="#e79b22" stroke-width="9" fill="none"/>
-<path id="curl" d="M0 0q12-17 26 0t26 0t26 0t26 0t26 0t26 0" fill="none" stroke="#ffcf60" stroke-width="8"/>
-</defs>
-<circle cx="307" cy="160" r="140" fill="#ffedbd"/>
-<use href="#pine" transform="translate(480 112) scale(1.3)"/><use href="#pine" transform="translate(84 165) scale(.85)"/>
-<path d="M0 330Q84 235 222 254T530 220V330" fill="#f6f8ee"/>
-<ellipse cx="291" cy="302" rx="176" ry="13" fill="#a4cec4"/>
-<g fill="#fff"><circle cx="88" cy="90" r="6"/><circle cx="147" cy="35" r="4"/><circle cx="392" cy="62" r="5"/><circle cx="449" cy="106" r="4"/><circle cx="50" cy="149" r="4"/><path d="M124 106l5 14 14 5-14 5-5 14-5-14-14-5 14-5zM480 22l4 11 11 4-11 4-4 11-4-11-11-4 11-4Z"/></g>
-<g stroke="#fff" stroke-width="9" fill="none" stroke-linecap="round"><path d="M189 128c24-36-34-37-3-78M226 119c22-29-22-34 1-62"/></g>
-<g stroke="#193d40" stroke-width="5"><path d="M230 264h114l-10 35q-44 10-94 0z" fill="#972d1d"/><path d="M122 181Q151 297 287 292Q420 293 452 181" fill="#db492b"/>
-<ellipse cx="287" cy="181" rx="165" ry="40" fill="#fff0ce"/></g>
-<ellipse cx="287" cy="183" rx="153" ry="31" fill="#af3b1c"/>
-<use href="#curl" x="157" y="179"/><use href="#curl" x="234" y="171"/><use href="#curl" x="217" y="197"/>
-<g stroke="#193d40" stroke-width="9" stroke-linecap="round"><path d="M270 91L450 17M268 100L472 59"/></g>
-<use href="#noodle" x="287" y="86"/><use href="#noodle" x="301" y="81"/><use href="#noodle" x="315" y="77"/><use href="#noodle" x="329" y="72"/>
-<g fill="#257859"><path d="M223 181Q165 171 184 132Q224 138 223 181M225 179Q206 135 257 128Q259 164 225 179"/><path d="M365 175Q358 132 395 138Q405 173 365 175"/></g>
-<g fill="#6fa93b"><circle cx="245" cy="189" r="7"/><circle cx="344" cy="185" r="7"/><circle cx="275" cy="201" r="6"/><circle cx="377" cy="189" r="6"/></g>
-<path d="M153 224Q283 268 421 224" stroke="#ffdb96" stroke-width="9" fill="none"/>
-<g stroke="#fff6dd" stroke-width="4"><use href="#ice" transform="translate(287 259) scale(1.65)"/><use href="#ice" transform="translate(236 254)"/><use href="#ice" transform="translate(338 254)"/></g>
-</svg></div>
-<div role="status" id="status" aria-live="polite"></div>
-<form class="panel" id="login" hidden>
-<h2></h2>
-<label>Account<select name="user" autocomplete="username"></select></label>
-<label>Password<input name="password" type="password" autocomplete="current-password" required></label>
-<button class="primary">Sign in →</button>
-<p class="date" id="hint"></p>
-</form>
-<div id="board"></div>
-<footer>Frostbite Kitchen · Campus Winter Fair · All times in IST</footer>
-</main>
-<script src="/app.js" defer></script>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#143b3c" />
+  <title>Canteen Slots · Winter fair</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    :root {
+      --ink: #143b3c;
+      --pine: #115448;
+      --muted: #4c6765;
+      --mint: #dbefe3;
+      --edge: #d1dfd8;
+      --red: #b53920;
+      --sand: #ffebc8;
+    }
+    body {
+      margin: 0;
+      background: #f7f7ef;
+      color: var(--ink);
+      font:
+        16px/1.4 "Segoe UI",
+        sans-serif;
+      overflow-wrap: anywhere;
+    }
+    header,
+    .panel {
+      background: white;
+    }
+    main,
+    header > div {
+      width: min(1120px, 90%);
+      margin: auto;
+    }
+    header > div,
+    .row,
+    nav,
+    .brand,
+    .hero,
+    .pill,
+    .photo,
+    .tabs {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    header > div,
+    .row,
+    .hero,
+    nav {
+      justify-content: space-between;
+    }
+    header > div {
+      height: 72px;
+    }
+    .brand {
+      font-size: 21px;
+      letter-spacing: -0.5px;
+    }
+    .brand svg {
+      background: #ba4128;
+      border-radius: 10px;
+      width: 36px;
+      padding: 6px;
+    }
+    #festival {
+      position: absolute;
+      left: 50%;
+      transform: translateX(-50%);
+      font-weight: bold;
+      font-size: 13px;
+      text-transform: uppercase;
+    }
+    nav,
+    #festival,
+    .link,
+    .price {
+      color: var(--pine);
+      font-weight: 650;
+    }
+    nav {
+      font-size: 14px;
+      gap: 8px;
+    }
+    main {
+      padding: 20px 0 48px;
+    }
+    h1,
+    h2,
+    h3,
+    p {
+      margin: 0;
+    }
+    h1,
+    h2 {
+      font-family: Georgia, serif;
+      line-height: 1.14;
+      letter-spacing: -0.03em;
+    }
+    h1 {
+      font-size: clamp(31px, 4.5vw, 56px);
+    }
+    h2 {
+      font-size: clamp(24px, 3vw, 34px);
+    }
+    h3 {
+      font-size: 20px;
+      line-height: 1.25;
+    }
+    small,
+    .sub,
+    p {
+      color: var(--muted);
+      font-size: 14px;
+    }
+    .hero {
+      background: var(--ink);
+      color: white;
+      border-radius: 20px;
+      position: relative;
+      overflow: hidden;
+      padding: 28px 32px;
+      min-height: 210px;
+    }
+    .hero svg {
+      width: min(34%, 340px);
+      position: absolute;
+      right: 6px;
+      bottom: 4px;
+    }
+    .hero b {
+      display: block;
+      color: #ffd17e;
+      font-size: 13px;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+    }
+    .hero h1 {
+      margin: 14px 0 18px;
+    }
+    .hero span {
+      font-weight: 600;
+    }
+    .compact {
+      min-height: 108px;
+      padding: 16px 22px;
+    }
+    .compact svg {
+      width: 164px;
+    }
+    .compact h1 {
+      font-size: 32px;
+      margin: 4px 0;
+    }
+    .staff {
+      min-height: 60px;
+      padding: 9px 116px 9px 16px;
+      border-radius: 12px;
+    }
+    .staff svg {
+      width: 94px;
+    }
+    .staff span {
+      font-size: 14px;
+    }
+    .panel {
+      padding: 20px;
+      border-radius: 16px;
+      border: 1px solid var(--edge);
+    }
+    .stack,
+    .grid,
+    .form,
+    .details {
+      display: grid;
+      gap: 14px;
+      align-content: start;
+      min-width: 0;
+    }
+    .grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      align-items: start;
+      gap: 20px;
+    }
+    .menu {
+      grid-template-columns: repeat(auto-fit, minmax(min(245px, 100%), 1fr));
+      align-items: stretch;
+    }
+    .food {
+      padding: 11px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .photo {
+      border-radius: 11px;
+      justify-content: center;
+      position: relative;
+      overflow: hidden;
+      background: #fae4be;
+      min-height: 84px;
+    }
+    .photo svg {
+      width: 100%;
+      max-height: 165px;
+    }
+    .photo img {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+    .food .photo {
+      height: 170px;
+    }
+    .details {
+      gap: 8px;
+      flex: 1;
+      padding: 0 6px 6px;
+      display: flex;
+      flex-direction: column;
+    }
+    .details .meta {
+      margin-top: auto;
+    }
+    .meta,
+    .price,
+    .pill,
+    .sub {
+      font-weight: 600;
+    }
+    .price {
+      white-space: nowrap;
+    }
+    .meta {
+      color: var(--muted);
+      font-size: 14px;
+    }
+    .warn,
+    .link.warn {
+      color: var(--red);
+    }
+    .title {
+      margin: 28px 0 18px;
+    }
+    .title p {
+      margin-top: 8px;
+    }
+    button,
+    input,
+    select,
+    textarea {
+      font: inherit;
+      color: inherit;
+      border-radius: 10px;
+      min-height: 45px;
+    }
+    button {
+      background: var(--pine);
+      border: none;
+      color: white;
+      padding: 10px 20px;
+      font-weight: 600;
+      cursor: pointer;
+      transition:
+        filter 0.15s,
+        transform 0.15s;
+    }
+    button:hover {
+      filter: brightness(1.13);
+    }
+    button:active {
+      transform: translateY(1px);
+    }
+    button:disabled,
+    .tabs button {
+      background: #e2eae5;
+      color: var(--muted);
+    }
+    button:disabled {
+      cursor: default;
+    }
+    .soft {
+      background: var(--mint);
+      color: var(--pine);
+    }
+    .amber {
+      background: var(--sand);
+      color: var(--red);
+    }
+    .link {
+      padding: 0;
+      background: none;
+    }
+    .link:hover {
+      text-decoration: underline;
+    }
+    label {
+      display: grid;
+      gap: 6px;
+      font-size: 14px;
+      font-weight: 650;
+      min-width: 0;
+    }
+    input,
+    select,
+    textarea {
+      border: 1px solid #a8c2b7;
+      background: white;
+      width: 100%;
+      min-width: 0;
+      font-size: 16px;
+      font-weight: 400;
+      padding: 10px;
+    }
+    textarea {
+      resize: vertical;
+    }
+    :focus-visible {
+      outline: 3px solid #cf7815;
+      outline-offset: 2px;
+    }
+    .tabs {
+      margin: 10px 0;
+      gap: 8px;
+    }
+    .tabs button {
+      width: 140px;
+      color: var(--ink);
+    }
+    .tabs [aria-pressed="true"] {
+      background: var(--ink);
+      color: white;
+    }
+    .pill {
+      background: var(--mint);
+      color: var(--pine);
+      padding: 5px 12px;
+      border-radius: 20px;
+      font-size: 13px;
+      font-weight: bold;
+      width: fit-content;
+    }
+    .pill.warn {
+      background: var(--sand);
+      color: #933017;
+    }
+    .inventory {
+      display: grid;
+      grid-template-columns: 130px 1fr 1fr 140px;
+      align-items: center;
+      gap: 24px;
+      padding: 10px;
+    }
+    .inventory .photo {
+      height: 94px;
+    }
+    meter {
+      display: block;
+      width: 100%;
+      max-width: 160px;
+      height: 14px;
+    }
+    meter::-webkit-meter-optimum-value {
+      background: var(--pine);
+    }
+    .warn meter::-webkit-meter-optimum-value {
+      background: var(--red);
+    }
+    .form,
+    .ticket {
+      max-width: 650px;
+      margin: auto;
+    }
+    .form .photo {
+      width: 112px;
+      flex: none;
+    }
+    .form .row {
+      justify-content: start;
+    }
+    .form .link {
+      justify-self: start;
+    }
+    #login {
+      max-width: 430px;
+      margin: 24px auto;
+    }
+    #status:not(:empty) {
+      background: var(--sand);
+      border: 1px solid #e3c785;
+      position: sticky;
+      top: 8px;
+      z-index: 3;
+      margin-bottom: 16px;
+      padding: 14px;
+      border-radius: 12px;
+      font-weight: 600;
+    }
+    #status button {
+      margin-left: 12px;
+    }
+    .rule {
+      border-top: 1px solid var(--edge);
+      padding-top: 14px;
+    }
+    .code {
+      font-size: 32px;
+      letter-spacing: 0.12em;
+      display: block;
+    }
+    .ticket {
+      margin-top: 24px;
+      gap: 18px;
+      padding: 26px;
+    }
+    .ticket h2 {
+      font-size: 32px;
+    }
+    .ticket .code {
+      font-size: clamp(28px, 5vw, 42px);
+    }
+    .order {
+      background: #f6f8f4;
+      padding: 16px;
+      border-radius: 12px;
+    }
+    .order button {
+      flex: none;
+    }
+    [hidden] {
+      display: none !important;
+    }
+    @media (max-width: 850px) {
+      #festival,
+      .staff span {
+        display: none;
+      }
+      .inventory {
+        grid-template-columns: 100px 1fr 130px;
+        gap: 6px 14px;
+      }
+      .inventory .photo,
+      .inventory button {
+        grid-row: 1/3;
+      }
+      .inventory button {
+        grid-column: 3;
+      }
+      .grid:not(.menu, .pair) {
+        grid-template-columns: 1fr;
+      }
+    }
+    @media (max-width: 620px) {
+      body {
+        font-size: 15px;
+      }
+      .brand {
+        font-size: 18px;
+        gap: 8px;
+      }
+      nav {
+        gap: 5px;
+        font-size: 13px;
+      }
+      .hero {
+        padding: 20px;
+        min-height: 156px;
+      }
+      .hero b {
+        font-size: 11px;
+      }
+      .hero h1 {
+        margin: 16px 0 20px;
+      }
+      .hero svg {
+        width: 40%;
+      }
+      .hero span {
+        font-size: 13px;
+      }
+      .compact {
+        min-height: 106px;
+      }
+      .compact h1 {
+        margin: 5px 0;
+        font-size: 26px;
+      }
+      .compact svg {
+        width: min(34%, 135px);
+      }
+      .staff {
+        min-height: 60px;
+        padding: 10px;
+      }
+      .staff svg {
+        width: 27%;
+      }
+      .staff h1 {
+        font-size: clamp(19px, 5.6vw, 24px);
+      }
+      .tabs {
+        gap: 6px;
+      }
+      .tabs button {
+        padding: 6px 0;
+        flex: 1;
+        font-size: 14px;
+      }
+      .menu {
+        grid-template-columns: 1fr;
+        gap: 12px;
+      }
+      .food {
+        flex-direction: row;
+        padding: 10px;
+        gap: 12px;
+      }
+      .food .photo,
+      .inventory .photo {
+        width: 28%;
+        height: auto;
+        flex: none;
+      }
+      .details {
+        gap: 6px;
+        padding: 2px;
+      }
+      .details .row {
+        gap: 6px;
+      }
+      h3 {
+        font-size: 17px;
+      }
+      .meta,
+      .details p,
+      .sub {
+        font-size: 13px;
+      }
+      .panel:not(.food, .inventory) {
+        padding: 16px;
+      }
+      .title {
+        margin: 22px 0 15px;
+      }
+      .inventory {
+        grid-template-columns: 24% 1fr;
+        gap: 6px 12px;
+      }
+      .inventory .photo {
+        width: 100%;
+        grid-row: 1/4;
+        align-self: stretch;
+      }
+      .inventory button {
+        grid-column: 2;
+        grid-row: 3;
+      }
+      button {
+        padding: 10px 13px;
+      }
+      .grid.pair {
+        gap: 10px;
+      }
+    }
+    @media (max-width: 370px) {
+      .brand {
+        font-size: 15px;
+      }
+      .brand svg {
+        width: 28px;
+      }
+      nav {
+        font-size: 12px;
+      }
+      .hero:not(.staff) {
+        padding: 14px;
+      }
+      .food .photo {
+        width: 23%;
+      }
+      .details .row,
+      .order .row {
+        flex-wrap: wrap;
+      }
+    }
+    dialog {
+      border: none;
+      background: none;
+      width: min(96%, 540px);
+      padding: 0;
+      color: var(--ink);
+    }
+    dialog::backdrop {
+      background: #143b3c99;
+    }
+    dialog .ticket {
+      margin: 0;
+    }
+    h2[tabindex="-1"]:focus {
+      outline: none;
+    }
+    .title button {
+      flex-shrink: 0;
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      .ticket,
+      .form,
+      .food {
+        animation: appear 0.2s ease-out;
+      }
+      @keyframes appear {
+        from {
+          opacity: 0.65;
+          transform: translateY(4px);
+        }
+      }
+    }
+  </style>
+  <header>
+    <div>
+      <b class="brand"
+        ><svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M2 11H22Q12 30 2 11" fill="white" />
+          <path
+            d="M8 8L7 3M14 8L13 3"
+            stroke="white"
+            stroke-width="2"
+            stroke-linecap="round"
+          /></svg
+        >Canteen Slots</b
+      >
+      <span id="festival">Campus winter fair</span>
+      <nav></nav>
+    </div>
+  </header>
+  <main>
+    <div id="status" role="status"></div>
+    <div id="hero"></div>
+    <form id="login" hidden class="panel stack">
+      <h2>Student sign in</h2>
+      <label
+        >Account<select name="user" autocomplete="username"></select
+      ></label>
+      <label
+        >Password<input
+          name="password"
+          type="password"
+          autocomplete="current-password"
+          required
+      /></label>
+      <p id="hint"></p>
+      <button>Sign in</button>
+    </form>
+    <div id="board"></div>
+  </main>
+  <script src="/app.js"></script>
 </html>
