@@ -153,7 +153,28 @@ func (f *fair) routes(staff bool) http.Handler {
 			return
 		}
 		ctx := context.WithValue(r.Context(), identityKey{}, user)
+		if r.Method == "GET" && strings.HasPrefix(r.URL.Path, "/api/images/") {
+			f.photo(ctx, w, r.URL.Path)
+			return
+		}
+		if staff && r.Method == "PATCH" && strings.HasPrefix(r.URL.Path, "/api/menu/") {
+			f.editMenu(ctx, w, r, strings.TrimPrefix(r.URL.Path, "/api/menu/"))
+			return
+		}
 		switch path {
+		case "GET /api/menu":
+			f.menu(ctx, w)
+			return
+		case "POST /api/menu":
+			if staff {
+				f.editMenu(ctx, w, r, "")
+				return
+			}
+		case "POST /api/images":
+			if staff {
+				f.upload(ctx, w, r)
+				return
+			}
 		case "GET /api/board":
 			f.board(ctx, w)
 			return
@@ -186,6 +207,7 @@ type windowView struct {
 	Paused                    bool
 }
 type orderView struct {
+	snapshot
 	ID, Student, Slot, State, Code string
 	Created, Revision              int64
 }
@@ -195,9 +217,9 @@ type entry struct {
 }
 
 func rev(row item) int64 { return max(0, integer(row, "revision")) }
-func (f *fair) scan(ctx context.Context) ([]item, error) {
+func (f store) scan(ctx context.Context) ([]item, error) {
 	var rows []item
-	pages := dynamodb.NewScanPaginator(f.db, &dynamodb.ScanInput{TableName: &f.table, ConsistentRead: aws.Bool(true)})
+	pages := dynamodb.NewScanPaginator(f.db, &dynamodb.ScanInput{TableName: &f.table, ConsistentRead: aws.Bool(true), FilterExpression: aws.String("NOT begins_with(pk, :image)"), ExpressionAttributeValues: item{":image": str("IMAGE#")}})
 	for pages.HasMorePages() {
 		p, e := pages.NextPage(ctx)
 		if e != nil {
@@ -237,7 +259,7 @@ func (f *fair) board(ctx context.Context, w http.ResponseWriter) {
 			if role == "student" && u == user {
 				code = value(row, "pickupCode")
 			}
-			orders = append(orders, orderView{value(row, "requestId"), u, value(row, "slotId"), value(row, "state"), code, integer(row, "createdAt"), rev(row)})
+			orders = append(orders, orderView{bookedItem(row), value(row, "requestId"), u, value(row, "slotId"), value(row, "state"), code, integer(row, "createdAt"), rev(row)})
 		case role == "canteen" && strings.HasPrefix(pk, "AUDIT#"):
 			events = append(events, entry{value(row, "actor"), value(row, "action"), value(row, "target"), value(row, "change"), integer(row, "at")})
 		}

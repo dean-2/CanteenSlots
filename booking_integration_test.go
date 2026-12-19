@@ -103,7 +103,7 @@ func verify(t *testing.T, s store, id string, left, count int64) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if int64(len(scan.Items)) != 2+count || len(scan.LastEvaluatedKey) > 0 {
+	if int64(len(scan.Items)) != 5+count || len(scan.LastEvaluatedKey) > 0 {
 		t.Fatalf("unexpected table size %d", len(scan.Items))
 	}
 	t.Logf("%s remaining=%d bookings=%d", id, left, count)
@@ -126,7 +126,7 @@ func race(t *testing.T, id, other string) {
 	}})
 	results := make(chan response, 2)
 	for _, key := range []string{one, other} {
-		go func() { results <- post(u, request{key, id}) }()
+		go func() { results <- post(u, request{RequestID: key, SlotID: id}) }()
 	}
 	for range 2 {
 		select {
@@ -169,14 +169,14 @@ func TestConcurrentSameKey(t *testing.T)  { race(t, later, one) }
 func TestChangedPayload(t *testing.T) {
 	s := fixture(t, "")
 	u := server(t, s)
-	if post(u, request{one, " " + first + " "}).http != 201 || post(u, request{one, later}).Status != "REQUEST_ID_CONFLICT" {
+	if post(u, request{RequestID: one, SlotID: " " + first + " "}).http != 201 || post(u, request{RequestID: one, SlotID: later}).Status != "REQUEST_ID_CONFLICT" {
 		t.Fatal("key conflict")
 	}
 	verify(t, s, later, 2, 1)
 }
 func TestDuplicateRollback(t *testing.T) {
 	s := fixture(t, "")
-	r := request{one, later}
+	r := request{RequestID: one, SlotID: later}
 	a := post(server(t, s), r)
 	err := s.commit(t.Context(), r, "OTHER", clock().Unix())
 	var e *types.TransactionCanceledException
@@ -196,7 +196,7 @@ func TestLostResponse(t *testing.T) {
 		}
 		return context.DeadlineExceeded
 	}})
-	r := request{one, first}
+	r := request{RequestID: one, SlotID: first}
 	a := post(u, r)
 	b := post(u, r)
 	row, err := s.read(t.Context(), "BOOKING#"+one)
@@ -210,7 +210,7 @@ func TestUnknownOutcome(t *testing.T) {
 	s := fixture(t, "")
 	for _, failure := range []error{context.DeadlineExceeded, &types.TransactionCanceledException{}, &types.TransactionConflictException{}} {
 		u := server(t, intercept{s, func(context.Context, request, string, int64) error { return failure }})
-		got := post(u, request{one, first})
+		got := post(u, request{RequestID: one, SlotID: first})
 		if got.http != 503 || got.RequestID != one || got.Status != "RETRY_SAME_REQUEST" {
 			t.Fatal(got)
 		}
@@ -221,7 +221,7 @@ func TestStoreFailure(t *testing.T) {
 	s := fixture(t, "")
 	s.table = "Missing_" + rand.Text()
 	u := server(t, s)
-	if got := post(u, request{one, first}); got.http != 503 || got.Status != "RETRY_SAME_REQUEST" {
+	if got := post(u, request{RequestID: one, SlotID: first}); got.http != 503 || got.Status != "RETRY_SAME_REQUEST" {
 		t.Fatal(got)
 	}
 	resp, err := http.Get(u + "/api/slots")
@@ -236,27 +236,27 @@ func TestStoreFailure(t *testing.T) {
 func TestSlotStates(t *testing.T) {
 	s := fixture(t, "")
 	u := server(t, s)
-	if post(u, request{one, "20261227-1330"}).Status != "SLOT_NOT_FOUND" {
+	if post(u, request{RequestID: one, SlotID: "20261227-1330"}).Status != "SLOT_NOT_FOUND" {
 		t.Fatal("missing")
 	}
-	if post(u, request{one, first}).http != 201 || post(u, request{two, first}).Status != "SLOT_FULL" {
+	if post(u, request{RequestID: one, SlotID: first}).http != 201 || post(u, request{RequestID: two, SlotID: first}).Status != "SLOT_FULL" {
 		t.Fatal("full")
 	}
 	closed := httptest.NewServer(app{s, func() time.Time { return time.Unix(2000000000, 0) }}.routes())
 	defer closed.Close()
-	if post(closed.URL, request{one, first}).Status != "REPLAYED" || post(closed.URL, request{two, later}).Status != "SLOT_CLOSED" {
+	if post(closed.URL, request{RequestID: one, SlotID: first}).Status != "REPLAYED" || post(closed.URL, request{RequestID: two, SlotID: later}).Status != "SLOT_CLOSED" {
 		t.Fatal("closed")
 	}
 }
 func TestSeedPreservesCapacity(t *testing.T) {
 	s := fixture(t, "")
-	a := post(server(t, s), request{one, first})
+	a := post(server(t, s), request{RequestID: one, SlotID: first})
 	if err := s.initialize(t.Context(), 3); err != nil {
 		t.Fatal(err)
 	}
 	verify(t, s, first, 0, 1)
 	verify(t, s, later, 2, 1)
-	if a.Code == "" || a.Code != post(server(t, s), request{one, first}).Code {
+	if a.Code == "" || a.Code != post(server(t, s), request{RequestID: one, SlotID: first}).Code {
 		t.Fatal("changed code")
 	}
 }
@@ -270,15 +270,25 @@ func TestPersistence(t *testing.T) {
 	}
 	s := fixture(t, name)
 	ctx := context.WithValue(t.Context(), identityKey{}, "asha")
-	status, got := (app{s, clock}).reserve(ctx, request{one, first})
+	status, got := (app{s, clock}).reserve(ctx, request{RequestID: one, SlotID: first})
 	want := os.Getenv("CANTEEN_EXPECT_CODE")
 	if want == "" {
 		if status != 201 || got.Code == "" {
 			t.Fatal("failed to reserve before restart")
 		}
+		f := &fair{store: s, sessions: map[string]session{"canteen": {user: "canteen", until: time.Now().Add(time.Hour)}}}
+		api(t, f, "canteen", "PATCH", "menu/"+noodles, map[string]any{"actionId": two, "revision": 2, "archived": true, "limit": 9, "pricePaise": 9900}, 200)
 		fmt.Println("StoredCode=" + got.Code)
 	} else if status != 200 || got.Status != "REPLAYED" || got.Code != want {
 		t.Fatal("failed to recover after restart")
+	}
+	if d := stock(t, s, noodles); !d.Archived || d.Accepted != 1 || d.Remaining != 8 || d.Price != 9900 || d.Version != 2 || d.Revision != 3 {
+		t.Fatal("menu did not survive")
+	}
+	checkTotals(t, s, 1, 1, 1)
+	row, err := s.read(ctx, bookingKey(ctx, one))
+	if err != nil || bookedItem(row).PricePaise != 6000 {
+		t.Fatal("changed booking snapshot")
 	}
 	active, err := s.read(ctx, activeKey(ctx))
 	if err != nil || value(active, "requestId") != one {
@@ -312,7 +322,7 @@ func (f *failedRecovery) read(c context.Context, k string) (item, error) {
 }
 func TestRecoveryReadFailure(t *testing.T) {
 	s := fixture(t, "")
-	got := post(server(t, &failedRecovery{store: s}), request{one, first})
+	got := post(server(t, &failedRecovery{store: s}), request{RequestID: one, SlotID: first})
 	if got.http != 503 || got.Status != "RETRY_SAME_REQUEST" || got.RequestID != one {
 		t.Fatal(got)
 	}
@@ -320,7 +330,7 @@ func TestRecoveryReadFailure(t *testing.T) {
 }
 func TestTimeoutOnExhaustedWindow(t *testing.T) {
 	s := fixture(t, "")
-	if post(server(t, s), request{one, first}).http != 201 {
+	if post(server(t, s), request{RequestID: one, SlotID: first}).http != 201 {
 		t.Fatal("fixture")
 	}
 	for _, failure := range []error{
@@ -330,7 +340,7 @@ func TestTimeoutOnExhaustedWindow(t *testing.T) {
 		}},
 	} {
 		u := server(t, intercept{s, func(context.Context, request, string, int64) error { return failure }})
-		got := post(u, request{two, first})
+		got := post(u, request{RequestID: two, SlotID: first})
 		if got.http != 503 || got.Status != "RETRY_SAME_REQUEST" || got.RequestID != two {
 			t.Fatal(got)
 		}

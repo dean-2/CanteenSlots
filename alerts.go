@@ -107,7 +107,8 @@ func (f *fair) notify(c change) {
 		if e != nil || row == nil {
 			continue
 		}
-		msg := "Your noodles are ready. Show your code at Frostbite Kitchen."
+		name := bookedItem(row).ItemName
+		msg := name + " is ready. Show your code at Frostbite Kitchen."
 		if c.Action == "delay" {
 			if value(row, "slotId") != c.Target || value(row, "state") != "Reserved" {
 				continue
@@ -116,7 +117,7 @@ func (f *fair) notify(c change) {
 			if e != nil || rev(s) != c.Revision+1 {
 				continue
 			}
-			msg = "Updated pickup time: " + time.Unix(integer(s, "startsAt")+60*c.Amount, 0).In(time.FixedZone("IST", 19800)).Format("3:04 PM") + " IST. Check your booking."
+			msg = "Updated pickup time for " + name + ": " + time.Unix(integer(s, "startsAt")+60*c.Amount, 0).In(time.FixedZone("IST", 19800)).Format("3:04 PM") + " IST. Check your booking."
 		} else if id != c.Target || value(row, "state") != "Ready" {
 			continue
 		}

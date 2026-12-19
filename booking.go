@@ -24,9 +24,36 @@ type app struct {
 	repo repository
 	now  func() time.Time
 }
+type snapshot struct {
+	ItemID, ItemName, DietaryLabel string
+	PricePaise, ItemVersion        int64
+}
+
+func bookedItem(row item) snapshot {
+	if value(row, "itemId") == "" {
+		return snapshot{noodles, "Masala Noodles", "Veg", 0, 1}
+	}
+	return snapshot{value(row, "itemId"), value(row, "itemName"), value(row, "dietaryLabel"), integer(row, "pricePaise"), integer(row, "itemVersion")}
+}
+func itemConflict(d dish, r request) string {
+	if d.Archived || !d.Manual {
+		return "ITEM_UNAVAILABLE"
+	}
+	if d.Version != r.ItemVersion {
+		return "ITEM_CHANGED"
+	}
+	if d.Remaining == 0 {
+		return "ITEM_SOLD_OUT"
+	}
+	return ""
+}
+
 type request struct {
-	RequestID string `json:"requestId"`
-	SlotID    string `json:"slotId"`
+	ItemID      string `json:"itemId,omitempty"`
+	ItemVersion int64  `json:"itemVersion,omitempty"`
+	selected    details
+	RequestID   string `json:"requestId"`
+	SlotID      string `json:"slotId"`
 }
 type result struct {
 	request
@@ -97,6 +124,14 @@ func (a app) book(w http.ResponseWriter, h *http.Request) {
 }
 
 func (a app) reserve(ctx context.Context, r request) (int, result) {
+	if owner(ctx) != "" {
+		if r.ItemID == "" && r.ItemVersion == 0 {
+			r.ItemID, r.ItemVersion = noodles, 1
+		}
+		if !menuID.MatchString(r.ItemID) || r.ItemVersion < 1 {
+			return 400, result{Status: "INVALID_REQUEST"}
+		}
+	}
 	retry := result{r, "RETRY_SAME_REQUEST", ""}
 	resolve := func(ctx context.Context) (int, result) {
 		row, err := a.repo.read(ctx, bookingKey(ctx, r.RequestID))
@@ -109,8 +144,12 @@ func (a app) reserve(ctx context.Context, r request) (int, result) {
 		if value(row, "requestId") != r.RequestID || value(row, "pickupCode") == "" || value(row, "slotId") == "" {
 			return 503, retry
 		}
-		if value(row, "slotId") != r.SlotID {
+		snap := bookedItem(row)
+		if value(row, "slotId") != r.SlotID || owner(ctx) != "" && snap.ItemID != r.ItemID {
 			return 409, result{r, "REQUEST_ID_CONFLICT", ""}
+		}
+		if owner(ctx) != "" {
+			r.ItemVersion = snap.ItemVersion
 		}
 		return 200, result{r, "REPLAYED", value(row, "pickupCode")}
 	}
@@ -135,6 +174,29 @@ func (a app) reserve(ctx context.Context, r request) (int, result) {
 		}
 		return 409, result{r, "SLOT_CLOSED", ""}
 	}
+	if owner(ctx) != "" {
+		row, err := a.repo.read(ctx, menuKey(r.ItemID))
+		if err != nil {
+			return 503, retry
+		}
+		d, ok := readDish(row)
+		if !ok && row != nil {
+			return 503, retry
+		}
+		reason := "ITEM_UNAVAILABLE"
+		if ok && strings.HasPrefix(r.SlotID, serviceDate()+"-") {
+			reason = itemConflict(d, r)
+		}
+		if reason != "" {
+			if status, res := resolve(ctx); status != 0 {
+				return status, res
+			}
+			return 409, result{r, reason, ""}
+		}
+		r.selected = d.details
+		// Recheck the cutoff in the transaction using the time after both reads.
+		now = a.now().Unix()
+	}
 	// Even a zero count must go through the conditional transaction.
 	code := rand.Text()[:8]
 	err = a.repo.commit(ctx, r, code, now)
@@ -150,7 +212,7 @@ func (a app) reserve(ctx context.Context, r request) (int, result) {
 	var canceled *types.TransactionCanceledException
 	count := 2
 	if owner(ctx) != "" {
-		count = 3
+		count = 4
 		active, e := a.repo.read(recovery, activeKey(ctx))
 		if e != nil {
 			return 503, retry
@@ -164,13 +226,23 @@ func (a app) reserve(ctx context.Context, r request) (int, result) {
 	}
 	if errors.As(err, &canceled) && len(canceled.CancellationReasons) == count {
 		reasons := canceled.CancellationReasons
-		if aws.ToString(reasons[0].Code) == "ConditionalCheckFailed" && aws.ToString(reasons[1].Code) == "None" && (count == 2 || aws.ToString(reasons[2].Code) == "None") {
+		if aws.ToString(reasons[1].Code) != "None" || count == 4 && aws.ToString(reasons[2].Code) != "None" {
+			return 503, retry
+		}
+		if aws.ToString(reasons[0].Code) == "ConditionalCheckFailed" {
 			failed, valid := decodeSlot(reasons[0].Item, r.SlotID, now)
 			if valid && !failed.Open {
 				return 409, result{r, "SLOT_CLOSED", ""}
 			}
 			if valid && failed.Remaining == 0 {
 				return 409, result{r, "SLOT_FULL", ""}
+			}
+		}
+		if count == 4 && aws.ToString(reasons[3].Code) == "ConditionalCheckFailed" {
+			if d, ok := readDish(reasons[3].Item); ok {
+				if reason := itemConflict(d, r); reason != "" {
+					return 409, result{r, reason, ""}
+				}
 			}
 		}
 	}

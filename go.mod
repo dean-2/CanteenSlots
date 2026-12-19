@@ -9,6 +9,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/credentials v1.22.2
 	github.com/aws/aws-sdk-go-v2/service/dynamodb v1.76.2
 	golang.org/x/crypto v0.62.0
+	golang.org/x/image v0.49.0
 )
 
 require (
