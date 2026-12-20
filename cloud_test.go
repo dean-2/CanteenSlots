@@ -22,6 +22,13 @@ func TestCloudOptIn(t *testing.T) {
 	for user := range roles {
 		t.Setenv("CANTEEN_"+strings.ToUpper(user)+"_PASSWORD", "local-test-only-"+user)
 	}
+	for _, bad := range []string{"", "too-short", strings.Repeat("x", 73), "local-test-only-asha"} {
+		t.Setenv("CANTEEN_CANTEEN_PASSWORD", bad)
+		if _, err := configuredStore(t.Context()); err == nil {
+			t.Fatal("accepted invalid operator password")
+		}
+	}
+	t.Setenv("CANTEEN_CANTEEN_PASSWORD", "local-test-only-canteen")
 	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
 	t.Setenv("AWS_CONFIG_FILE", t.TempDir()+"/config")
 	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", t.TempDir()+"/credentials")

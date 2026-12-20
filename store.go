@@ -80,6 +80,13 @@ func integer(row item, k string) int64 {
 }
 
 func (s store) initialize(ctx context.Context, secondCapacity int64) error {
+	if err := s.ensureTable(ctx); err != nil {
+		return err
+	}
+	return s.seed(ctx, secondCapacity)
+}
+
+func (s store) ensureTable(ctx context.Context) error {
 	name := aws.String(s.table)
 	desc := &dynamodb.DescribeTableInput{TableName: name}
 	_, err := s.db.DescribeTable(ctx, desc)
@@ -105,7 +112,7 @@ func (s store) initialize(ctx context.Context, secondCapacity int64) error {
 	if err = waiter.Wait(ctx, desc, 15*time.Second); err != nil {
 		return err
 	}
-	return s.seed(ctx, secondCapacity)
+	return nil
 }
 func (s store) seed(ctx context.Context, secondCapacity int64) error {
 	name := aws.String(s.table)
@@ -122,7 +129,7 @@ func (s store) seed(ctx context.Context, secondCapacity int64) error {
 			return err
 		}
 	}
-	return nil
+	return s.seedMenu(ctx)
 }
 
 func (s store) read(ctx context.Context, pk string) (item, error) {
@@ -166,7 +173,24 @@ func (s store) commit(ctx context.Context, r request, code string, now int64) er
 		insert.Item["revision"] = number(0)
 		active := key(activeKey(ctx))
 		active["requestId"] = str(r.RequestID)
-		writes = append(writes, types.TransactWriteItem{Put: &types.Put{TableName: &s.table, Item: active, ConditionExpression: aws.String("attribute_not_exists(pk)")}})
+		insert.Item["itemId"] = str(r.ItemID)
+		insert.Item["itemVersion"] = number(r.ItemVersion)
+		insert.Item["itemName"] = str(r.selected.Name)
+		insert.Item["dietaryLabel"] = str(r.selected.Diet)
+		insert.Item["pricePaise"] = number(r.selected.Price)
+		stock := &types.Update{
+			TableName: &s.table, Key: key(menuKey(r.ItemID)),
+			UpdateExpression:                    aws.String("SET #used = #used + :one, revision = revision + :one"),
+			ConditionExpression:                 aws.String("serviceDate = :date AND manualAvailable = :yes AND archived = :no AND itemVersion = :version AND #used < dailyLimit"),
+			ExpressionAttributeNames:            map[string]string{"#used": "accepted"},
+			ExpressionAttributeValues:           item{":one": number(1), ":date": str(r.SlotID[:8]), ":yes": &types.AttributeValueMemberBOOL{Value: true}, ":no": &types.AttributeValueMemberBOOL{Value: false}, ":version": number(r.ItemVersion)},
+			ReturnValuesOnConditionCheckFailure: old,
+		}
+		writes = append(writes,
+			types.TransactWriteItem{Put: &types.Put{TableName: &s.table, Item: active, ConditionExpression: aws.String("attribute_not_exists(pk)")}},
+			types.TransactWriteItem{Update: stock},
+			types.TransactWriteItem{Put: s.pickupClaim(code, bookingKey(ctx, r.RequestID))},
+		)
 	}
 	_, err := s.db.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{
 		TransactItems: writes,

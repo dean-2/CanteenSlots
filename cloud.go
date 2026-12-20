@@ -31,7 +31,7 @@ func configuredStore(ctx context.Context) (*dynamodb.Client, error) {
 		k := "CANTEEN_" + strings.ToUpper(name) + "_PASSWORD"
 		p := os.Getenv(k)
 		if len(p) < 14 || len(p) > 72 || seen[p] {
-			return nil, errors.New("set unique 14–72 byte passwords for all five accounts, including " + k)
+			return nil, errors.New("set unique 14–72 byte passwords for all three accounts, including " + k)
 		}
 		seen[p] = true
 	}

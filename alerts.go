@@ -22,10 +22,12 @@ type alerts struct {
 	sync.Mutex
 	public, private string
 	devices         map[string]device
+	send            func(context.Context, device, string) (int, error)
 }
 
 func newAlerts() *alerts {
 	a := &alerts{devices: map[string]device{}}
+	a.send = a.sendPush
 	dir, e := os.UserConfigDir()
 	if e != nil {
 		return a
@@ -55,7 +57,8 @@ func newAlerts() *alerts {
 	return a
 }
 func (a *alerts) remove(id string) { a.Lock(); delete(a.devices, id); a.Unlock() }
-func (a *alerts) subscribe(w http.ResponseWriter, r *http.Request, id, user string, until time.Time) {
+func (f *fair) subscribe(w http.ResponseWriter, r *http.Request, id string, ss session) {
+	a := f.push
 	var sub webpush.Subscription
 	if !parse(w, r, &sub) {
 		return
@@ -70,14 +73,23 @@ func (a *alerts) subscribe(w http.ResponseWriter, r *http.Request, id, user stri
 		fail(w, 400, "Use Chrome for push notifications")
 		return
 	}
+	// Parsing may have yielded to logout or another login. Serialize the
+	// final session check and device update without locking during body reads.
+	f.mu.Lock()
+	if f.sessions[id] != ss || !ss.until.After(time.Now()) {
+		f.mu.Unlock()
+		fail(w, http.StatusUnauthorized, "Please sign in")
+		return
+	}
 	a.Lock()
 	for k, d := range a.devices {
 		if d.sub.Endpoint == sub.Endpoint || time.Now().After(d.until) {
 			delete(a.devices, k)
 		}
 	}
-	a.devices[id] = device{user, sub, until}
+	a.devices[id] = device{ss.user, sub, ss.until}
 	a.Unlock()
+	f.mu.Unlock()
 	respond(w, 200, true)
 }
 func (f *fair) notify(c change) {
@@ -105,7 +117,8 @@ func (f *fair) notify(c change) {
 		if e != nil || row == nil {
 			continue
 		}
-		msg := "Your noodles are ready. Show your code at Frostbite Kitchen."
+		name := bookedItem(row).ItemName
+		msg := name + " is ready. Show your code at Frostbite Kitchen."
 		if c.Action == "delay" {
 			if value(row, "slotId") != c.Target || value(row, "state") != "Reserved" {
 				continue
@@ -114,20 +127,43 @@ func (f *fair) notify(c change) {
 			if e != nil || rev(s) != c.Revision+1 {
 				continue
 			}
-			msg = "Updated pickup time: " + time.Unix(integer(s, "startsAt")+60*c.Amount, 0).In(time.FixedZone("IST", 19800)).Format("3:04 PM") + " IST. Check your booking."
+			msg = "Updated pickup time for " + name + ": " + time.Unix(integer(s, "startsAt")+60*c.Amount, 0).In(time.FixedZone("IST", 19800)).Format("3:04 PM") + " IST. Check your booking."
 		} else if id != c.Target || value(row, "state") != "Ready" {
 			continue
 		}
-		client := &http.Client{Timeout: 6 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-		resp, e := webpush.SendNotificationWithContext(ctx, []byte(msg), &d.sub, &webpush.Options{Subscriber: "demo@example.com", HTTPClient: client, VAPIDPublicKey: a.public, VAPIDPrivateKey: a.private, TTL: 300, Urgency: webpush.UrgencyHigh})
-		if e != nil {
-			log.Print("Push unavailable. Tracking remains active.")
-			continue
-		}
-		resp.Body.Close()
-		log.Printf("Push service HTTP %d", resp.StatusCode)
-		if resp.StatusCode == 404 || resp.StatusCode == 410 {
-			a.remove(k)
-		}
+		a.deliver(ctx, k, d, msg)
 	}
+}
+
+// Avoid sending a stale snapshot after database reads, and never let a
+// late provider rejection delete a replacement subscription.
+func (a *alerts) deliver(ctx context.Context, k string, d device, msg string) {
+	a.Lock()
+	current := a.devices[k] == d && time.Now().Before(d.until)
+	a.Unlock()
+	if !current {
+		return
+	}
+	status, err := a.send(ctx, d, msg)
+	if err != nil {
+		log.Print("Push unavailable. Tracking remains active.")
+		return
+	}
+	log.Printf("Push service HTTP %d", status)
+	if status == 404 || status == 410 {
+		a.Lock()
+		if a.devices[k] == d {
+			delete(a.devices, k)
+		}
+		a.Unlock()
+	}
+}
+func (a *alerts) sendPush(ctx context.Context, d device, msg string) (int, error) {
+	client := &http.Client{Timeout: 6 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, e := webpush.SendNotificationWithContext(ctx, []byte(msg), &d.sub, &webpush.Options{Subscriber: "demo@example.com", HTTPClient: client, VAPIDPublicKey: a.public, VAPIDPrivateKey: a.private, TTL: 300, Urgency: webpush.UrgencyHigh})
+	if e != nil {
+		return 0, e
+	}
+	resp.Body.Close()
+	return resp.StatusCode, nil
 }
