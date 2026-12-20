@@ -1,9 +1,9 @@
-package main
+package server
 
 import (
+	"canteenslots/web"
 	"context"
 	"crypto/rand"
-	_ "embed"
 	"encoding/json"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
@@ -71,15 +71,6 @@ func parse(w http.ResponseWriter, r *http.Request, v any) bool {
 	return true
 }
 
-//go:embed sw.js
-var worker []byte
-
-//go:embed app.js
-var script []byte
-
-//go:embed winter-fair.png
-var winterFairPNG []byte
-
 func (f *fair) routes(staff bool) http.Handler {
 	cookie := "student_" + f.table
 	if staff {
@@ -92,9 +83,9 @@ func (f *fair) routes(staff bool) http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		if (r.Method == http.MethodGet || r.Method == http.MethodHead) && r.URL.EscapedPath() == "/winter-fair.png" {
 			w.Header().Set("Content-Type", "image/png")
-			w.Header().Set("Content-Length", strconv.Itoa(len(winterFairPNG)))
+			w.Header().Set("Content-Length", strconv.Itoa(len(web.WinterFairPNG)))
 			if r.Method == http.MethodGet {
-				w.Write(winterFairPNG)
+				w.Write(web.WinterFairPNG)
 			}
 			return
 		}
@@ -102,14 +93,14 @@ func (f *fair) routes(staff bool) http.Handler {
 		switch path {
 		case "GET /":
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			w.Write(page)
+			w.Write(web.Page)
 			return
 		case "GET /app.js", "GET /sw.js":
 			w.Header().Set("Content-Type", "text/javascript")
 			if r.URL.Path == "/app.js" {
-				w.Write(script)
+				w.Write(web.Script)
 			} else {
-				w.Write(worker)
+				w.Write(web.Worker)
 			}
 			return
 		}

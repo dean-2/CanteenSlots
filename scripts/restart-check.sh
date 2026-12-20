@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Probe the integrated backend using its own ExtendDB container and random port.
 set -euo pipefail
-cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
-grep -q CANTEEN_TEST_PORT booking_integration_test.go || exit 1
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+grep -q CANTEEN_TEST_PORT internal/server/booking_integration_test.go || exit 1
 engine=(docker)
 if ! docker info >/dev/null 2>&1; then engine=(sudo docker); fi
 image=$(docker compose config --images)
@@ -20,7 +20,7 @@ probe() {
     export CANTEEN_TEST_PORT="${address##*:}"
     for attempt in {1..60}; do
         if curl -s --max-time 2 "http://$address/" >/dev/null; then
-            go test -tags=integration -count=1 -v -run '^TestPersistence$' .
+            go test -tags=integration -count=1 -v -run '^TestPersistence$' ./internal/server
             return
         fi
         sleep 1

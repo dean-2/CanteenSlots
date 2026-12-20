@@ -13,14 +13,13 @@ $previous = @{}
 foreach ($key in 'CANTEEN_STORE','EXTENDDB_ENDPOINT','CANTEEN_DATE','CANTEEN_REHEARSAL') {
     $previous[$key] = [Environment]::GetEnvironmentVariable($key)
 }
-Push-Location $PSScriptRoot
+Push-Location (Split-Path -Parent $PSScriptRoot)
 try {
     $commit = git rev-parse --verify --end-of-options "$BackendRef^{commit}"
     if ($LASTEXITCODE -ne 0) { throw 'Backend branch unavailable. Supply -BackendRef with the integrated commit.' }
-    git archive --format=zip "--output=$archive" $commit -- '*.go' go.mod go.sum
+    git archive --format=zip "--output=$archive" $commit -- main.go go.mod go.sum internal web
     if ($LASTEXITCODE -ne 0) { throw 'Could not snapshot the Go backend.' }
     Expand-Archive -LiteralPath $archive -DestinationPath $folder.FullName
-    Copy-Item -LiteralPath index.html,app.js,sw.js,winter-fair.png -Destination $folder.FullName
     Set-Location $folder.FullName
     $env:CANTEEN_STORE = 'local'
     $env:EXTENDDB_ENDPOINT = 'http://127.0.0.1:18080'

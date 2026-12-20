@@ -3,9 +3,9 @@
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 build=$(mktemp -d)
-cp ./*.go go.{mod,sum} index.html app.js sw.js winter-fair.png "$build/"
+cp -R main.go go.{mod,sum} internal web "$build/"
 # Change only the private copy. Keep the application's loopback restriction.
-sed -i 's/:8081/:18281/g; s/:8091/:18291/g' "$build/main.go"
+sed -i 's/:8081/:18281/g; s/:8091/:18291/g' "$build/internal/server/server.go"
 (cd "$build" && go build -o review .)
 export CANTEEN_STORE=local EXTENDDB_ENDPOINT=http://127.0.0.1:18080
 CANTEEN_DATE=$(TZ=Asia/Kolkata date -d '+2 days' +%Y%m%d)

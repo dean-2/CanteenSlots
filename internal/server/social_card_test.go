@@ -1,4 +1,4 @@
-package main
+package server
 
 import (
 	"bytes"
@@ -9,7 +9,7 @@ import (
 )
 
 func TestSocialCard(t *testing.T) {
-	png, err := os.ReadFile("winter-fair.png")
+	png, err := os.ReadFile("../../web/winter-fair.png")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -26,7 +26,7 @@ func TestSocialCard(t *testing.T) {
 			}
 		}
 		for _, tc := range []struct{ method, path string }{
-			{"POST", "/winter-fair.png"}, {"PUT", "/winter-fair.png"}, {"GET", "/winter-fair.png/"}, {"GET", "/winter-fair%2epng"}, {"GET", "/winter-fair.png.bak"}, {"GET", "/fair.go"}, {"HEAD", "/bible.md"}, {"GET", "/api/board"}, {"GET", "/api/images/ABCDEFGHIJKLMNOPQRSTUVWXYZ.jpg"},
+			{"POST", "/winter-fair.png"}, {"PUT", "/winter-fair.png"}, {"GET", "/winter-fair.png/"}, {"GET", "/winter-fair%2epng"}, {"GET", "/winter-fair.png.bak"}, {"GET", "/fair.go"}, {"HEAD", "/README.md"}, {"GET", "/api/board"}, {"GET", "/api/images/ABCDEFGHIJKLMNOPQRSTUVWXYZ.jpg"},
 		} {
 			w := httptest.NewRecorder()
 			h.ServeHTTP(w, httptest.NewRequest(tc.method, tc.path, nil))

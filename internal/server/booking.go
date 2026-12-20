@@ -1,6 +1,7 @@
-package main
+package server
 
 import (
+	"canteenslots/web"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -279,7 +280,7 @@ func (a app) routes() http.Handler {
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
-		w.Write(page)
+		w.Write(web.Page)
 	})
 	mux.HandleFunc("GET /api/slots", a.list)
 	mux.HandleFunc("POST /api/bookings", a.book)

@@ -1,6 +1,6 @@
 //go:build integration
 
-package main
+package server
 
 import (
 	"bytes"
@@ -269,7 +269,7 @@ func TestSeedPreservesCapacity(t *testing.T) {
 func TestPersistence(t *testing.T) {
 	name := os.Getenv("CANTEEN_TEST_TABLE")
 	if name == "" {
-		t.Skip("use restart-check.ps1")
+		t.Skip("use scripts/restart-check.sh")
 	}
 	if !regexp.MustCompile("^CanteenTest_[a-f0-9]{32}$").MatchString(name) {
 		t.Fatal("invalid persistence test table")
