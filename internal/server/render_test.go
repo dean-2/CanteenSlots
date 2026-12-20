@@ -62,3 +62,31 @@ func TestRenderRequiresConfiguration(t *testing.T) {
 		t.Fatal("fell back to demo")
 	}
 }
+
+func TestRenderColdStart(t *testing.T) {
+	var handler startupHandler
+	check := func(method, path string, status int) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest(method, path, nil))
+		if w.Code != status {
+			t.Fatalf("%s %s returned %d", method, path, w.Code)
+		}
+		if status == 503 && (w.Header().Get("Retry-After") != "2" || w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("Set-Cookie") != "") {
+			t.Fatal("invalid startup response")
+		}
+	}
+	for _, path := range []string{"/", "/staff/", "/app.js", "/sw.js"} {
+		check("GET", path, 200)
+	}
+	check("GET", "/staff", 307)
+	for _, path := range []string{"/healthz", "/api/session", "/staff/api/session", "/api/board"} {
+		check("GET", path, 503)
+	}
+	for _, path := range []string{"/api/bookings", "/staff/api/action", "/api/login"} {
+		check("POST", path, 503)
+	}
+	live := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) }))
+	handler.ready.Store(&live)
+	check("GET", "/api/session", 204)
+}

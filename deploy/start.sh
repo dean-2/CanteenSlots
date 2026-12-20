@@ -38,15 +38,8 @@ adapter=$!
 trap cleanup EXIT
 trap 'exit 0' TERM INT
 unset CANTEEN_CATALOG_URL
-for ((i=0; i<90; i++)); do
-  kill -0 "$adapter" || exit 1
-  if extenddb healthcheck --port 25438 >/dev/null 2>&1; then
-    canteen &
-    web=$!
-    wait -n "$web" "$adapter" || exit 1
-    exit 1
-  fi
-  sleep 1
-done
-echo "Adapter startup timed out" >&2
+# Bind the web port while the adapter connects to PostgreSQL.
+canteen &
+web=$!
+wait -n "$web" "$adapter" || exit 1
 exit 1

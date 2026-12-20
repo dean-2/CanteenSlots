@@ -40,6 +40,24 @@ func Run() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	var startup *startupHandler
+	var stopped chan error
+	if renderMode() {
+		address, err := renderPort()
+		if err != nil {
+			log.Fatal(err)
+		}
+		startup = &startupHandler{}
+		server := http.Server{Addr: address, Handler: startup, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 25 * time.Second, IdleTimeout: 60 * time.Second}
+		stopped = make(chan error, 1)
+		go func() { stopped <- server.ListenAndServe() }()
+		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+		err = waitForAdapter(ctx, db.Options().HTTPClient)
+		cancel()
+		if err != nil {
+			log.Fatal("Adapter startup timed out")
+		}
+	}
 	s := store{db, table + "_" + date}
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	if managed() {
@@ -64,13 +82,10 @@ func Run() {
 	}
 	f.accounts = &accounts
 	cancel()
-	if renderMode() {
-		address, err := renderPort()
-		if err != nil {
-			log.Fatal(err)
-		}
-		server := http.Server{Addr: address, Handler: f.portals(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 25 * time.Second, IdleTimeout: 60 * time.Second}
-		log.Fatal(server.ListenAndServe())
+	if startup != nil {
+		portals := f.portals()
+		startup.ready.Store(&portals)
+		log.Fatal(<-stopped)
 	}
 	serve := func(address string, isStaff bool) {
 		server := http.Server{Addr: address, Handler: f.routes(isStaff), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 25 * time.Second, IdleTimeout: 60 * time.Second}

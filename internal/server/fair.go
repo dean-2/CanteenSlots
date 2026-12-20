@@ -84,6 +84,36 @@ func parse(w http.ResponseWriter, r *http.Request, v any) bool {
 	return true
 }
 
+func serveAsset(w http.ResponseWriter, r *http.Request) bool {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if (r.Method == http.MethodGet || r.Method == http.MethodHead) && r.URL.EscapedPath() == "/winter-fair.png" {
+		w.Header().Set("Content-Type", "image/png")
+		w.Header().Set("Content-Length", strconv.Itoa(len(web.WinterFairPNG)))
+		if r.Method == http.MethodGet {
+			w.Write(web.WinterFairPNG)
+		}
+		return true
+	}
+	path := r.Method + " " + r.URL.Path
+	switch path {
+	case "GET /":
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Write(web.Page)
+		return true
+	case "GET /app.js", "GET /sw.js":
+		w.Header().Set("Content-Type", "text/javascript")
+		if r.URL.Path == "/app.js" {
+			w.Write(web.Script)
+		} else {
+			w.Write(web.Worker)
+		}
+		return true
+	}
+	return false
+}
+
 func (f *fair) routes(staff bool) http.Handler {
 	shared := renderMode()
 	scope := "/"
@@ -96,32 +126,10 @@ func (f *fair) routes(staff bool) http.Handler {
 	}
 	a := app{f.store, time.Now}
 	return http.NewCrossOriginProtection().Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("X-Frame-Options", "DENY")
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		if (r.Method == http.MethodGet || r.Method == http.MethodHead) && r.URL.EscapedPath() == "/winter-fair.png" {
-			w.Header().Set("Content-Type", "image/png")
-			w.Header().Set("Content-Length", strconv.Itoa(len(web.WinterFairPNG)))
-			if r.Method == http.MethodGet {
-				w.Write(web.WinterFairPNG)
-			}
+		if serveAsset(w, r) {
 			return
 		}
 		path := r.Method + " " + r.URL.Path
-		switch path {
-		case "GET /":
-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			w.Write(web.Page)
-			return
-		case "GET /app.js", "GET /sw.js":
-			w.Header().Set("Content-Type", "text/javascript")
-			if r.URL.Path == "/app.js" {
-				w.Write(web.Script)
-			} else {
-				w.Write(web.Worker)
-			}
-			return
-		}
 		ck, _ := r.Cookie(cookie)
 		var token string
 		if ck != nil {

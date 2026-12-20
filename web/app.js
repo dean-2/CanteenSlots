@@ -100,7 +100,22 @@ async function api(path, input, method = "POST", uploadId) {
   return out;
 }
 async function start() {
-  me = await api("session");
+  // Only retry the initial read. Booking and account writes keep their
+  // existing confirmation and recovery rules.
+  const deadline = Date.now() + 120000;
+  for (;;) {
+    try {
+      me = await api("session");
+      notice.textContent = "";
+      break;
+    } catch (err) {
+      if (![502, 503, 504].includes(err.status) && err.name !== "TimeoutError") throw err;
+      if (Date.now() >= deadline) throw Error("The service is taking longer than expected.");
+      const waiting = "Starting Canteen Slots… This can take a minute.";
+      if (notice.textContent !== waiting) notice.textContent = waiting;
+      await new Promise(resolve => setTimeout(resolve, 2000));
+    }
+  }
   if (me.staff) {
     document.title = "Canteen Slots · Canteen dashboard";
     $('meta[name="description"]').content =

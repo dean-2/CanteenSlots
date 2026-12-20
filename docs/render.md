@@ -28,6 +28,6 @@ The launcher selects production mode without email and the `CanteenUnverifiedV2`
 
 ## Verification and limits
 
-Check `/healthz` for HTTP 200 after startup. This is a process readiness check. Check actual database access by registering, signing in, reserving, then marking ready and collecting in the staff portal. Restart and confirm history survives. A restart clears sessions, push bindings and rate counters. Sign in again to reconnect notifications.
+Check `/healthz` for HTTP 200 after startup. During startup, both portals can load their assets while the database connects. The initial session read retries temporary gateway or startup errors for about two minutes. The server returns HTTP 503 for API requests and health checks until initialization finishes. Writes are never queued by the startup handler. Render can still display its own loading or error page before the container starts. Check actual database access by registering, signing in, reserving, then marking ready and collecting in the staff portal. Restart and confirm history survives. A restart clears sessions, push bindings and rate counters. Sign in again to reconnect notifications.
 
 [Render Free](https://render.com/docs/free) can sleep during inactivity. While the service is awake, ExtendDB background queries can keep [Neon compute](https://neon.com/docs/introduction/plans) active even without bookings. Monitor both dashboards. Do not use keep-alive traffic. This preview is unsuitable for unattended continuous service on a limited compute budget.
