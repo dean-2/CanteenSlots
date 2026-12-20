@@ -26,9 +26,17 @@ async function audit(browser) {
       requestedPage=r.request().headers()["x-canteen-page"];
       return r.fulfill({status:fail?500:200,json:board});
     }
+    if(path==="/api/pickup"){
+      const o=board.orders.find(o=>o.State==="Ready");
+      return r.fulfill({json:{student:o.Student,id:o.ID,revision:o.Revision,name:"Test Student",item:o.ItemName}});
+    }
     if(path==="/api/action"){
       action=r.request().postDataJSON();
-      board.orders=[];
+      if(action.Action==="ready") {
+        const o=board.orders.find(o=>o.Student===action.Student && o.ID===action.Target);
+        o.State="Ready";
+        o.Revision++;
+      } else board.orders=board.orders.filter(o=>o.ID!==action.Target || o.Student!==action.Student);
       return r.fulfill({json:true});
     }
     if(path==="/api/menu")return r.fulfill({json:{serviceDate:board.serviceDate,items:[dish]}});
@@ -40,10 +48,24 @@ async function audit(browser) {
   });
   const click = name => page.click('[data-do="'+name+'"]');
   const refresh = () => page.evaluate(()=>refresh());
+  const inView = async selector => {
+    const box=await page.locator(selector).first().boundingBox();
+    assert(box && box.y>=0 && box.y+box.height<=page.viewportSize().height,selector+" "+JSON.stringify(box));
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+  };
   await page.goto("https://audit.invalid/");
   await page.getByText("Loading Canteen Slots…").waitFor();
   await page.waitForSelector("#auth-user");
   slow=false;
+  await inView("#login .primary");
+  await inView("[data-view=register]");
+  session.staff=true;
+  await page.reload();
+  await page.waitForSelector("#auth-user");
+  await inView("#login .primary");
+  session.staff=false;
+  await page.reload();
+  await page.waitForSelector("#auth-user");
   await page.click("#login [type=submit]");
   await page.getByText("Enter your college email.").waitFor();
   await page.click("button[data-view=register]");
@@ -62,10 +84,25 @@ async function audit(browser) {
   assert(await page.locator("#status button").evaluate(el=>document.activeElement===el));
   abort=false;
   session.user=board.user="asha";
+  session.displayName="W".repeat(78);
   assert(await page.locator("#status button").evaluate(el=>document.activeElement===el));
   await page.click("#status button");
+  await page.waitForSelector('[data-do="choose:noodles"]');
+  assert.equal(await page.innerText("nav b"),session.displayName);
+  assert(await page.locator("nav b").evaluate(b=>b.clientHeight<=2*parseFloat(getComputedStyle(b).lineHeight)+1));
+  await page.setViewportSize({width:768,height:1024});
+  assert(await page.locator(".food .photo svg").evaluate(svg=>svg.clientHeight<=svg.parentElement.clientHeight));
+  await page.setViewportSize({width:320,height:568});
   await click("choose:noodles");
   await page.getByText(/Reserve confirms/).waitFor();
+  await inView('[data-do^="book:"]');
+  assert.match(await page.innerText(".chooser"),/Dec 20 · IST/);
+  assert.match(await page.innerText(".chooser"),/₹50/);
+  assert.match(await page.innerText("#terms"),/No cancellations.*missed.*delay/);
+  assert.match(await page.innerText("#price-note"),/No payment/);
+  await page.evaluate(()=>document.documentElement.style.zoom="2");
+  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  await page.evaluate(()=>document.documentElement.style.zoom="");
   dish.available=false;
   await refresh();
   assert.equal(await page.getByText("Sold out",{exact:true}).count(),1);
@@ -87,6 +124,7 @@ async function audit(browser) {
   await page.waitForSelector("#board:not([inert])");
   session.user=board.user=session.role="canteen";
   session.staff=true;
+  delete session.displayName;
   await page.reload();
   await page.waitForSelector('[data-do^="missed:"]');
   assert.equal(await page.locator('[data-do^="pause:"]').count(),1);
@@ -100,6 +138,49 @@ async function audit(browser) {
   await page.getByText(/Pickup marked missed/).waitFor();
   assert.equal(action.Action,"missed");
   assert.equal(action.Target,"test");
+  // A new preparation must not get buried below the pickup queue.
+  board.orders=Array.from({length:18},(_,i)=>({
+    Slot:slot.slotId,Student:"user"+i,ID:String(i).padStart(8,"0")+"-test",Revision:1,Created:i,
+    State:i===17?"Reserved":"Ready",ItemName:"Masala noodles",DietaryLabel:"Veg",PricePaise:7550,
+  }));
+  board.slots=[slot];
+  slot.Capacity=19;
+  slot.remaining=1;
+  await page.reload();
+  const mark='[data-do^="ready:"]';
+  await page.waitForSelector(mark);
+  for(const [width,height] of [[320,568],[390,844],[768,1024],[1024,768],[1366,768]]) {
+    await page.setViewportSize({width,height});
+    await inView(mark);
+    assert.equal(await page.locator("#lookup input").count(),1);
+    assert.match(await page.innerText(".window-info"),/Dec 20 · IST/);
+    assert.equal(await page.locator(".order.ready").count(),17);
+  }
+  await page.setViewportSize({width:320,height:568});
+  board.orders.push({...board.orders[17],Student:"other",Created:18,ID:"00000017-other"});
+  await refresh();
+  const labels=await page.locator(mark).evaluateAll(nodes=>nodes.map(n=>n.getAttribute("aria-label")));
+  assert.match(labels[0],/00000017-test/);
+  assert.match(labels[1],/00000017-other/);
+  await page.locator(mark).first().press("Enter");
+  await page.waitForSelector("#board:not([inert]) .order.ready:nth-last-of-type(1)");
+  await page.waitForFunction(()=>document.activeElement.matches(".order:not(.ready)"));
+  assert.equal(action.Action,"ready");
+  assert.equal(action.Target,"00000017-test");
+  await page.fill("#code","abcdefgh");
+  await page.press("#code","Enter");
+  const confirm='[data-do^="collect:"]';
+  await page.waitForSelector(confirm);
+  assert.equal(action.Action,"ready");
+  await page.fill("#code","changed");
+  assert.equal(await page.locator(confirm).count(),0);
+  await page.fill("#code","abcdefgh");
+  await page.click("#find-order");
+  await page.click(confirm);
+  await page.waitForFunction(()=>document.activeElement.id==="code" && !document.activeElement.value);
+  assert.equal(action.Action,"collect");
+  assert.equal(action.Code,"ABCDEFGH");
+  board.orders=[];
   board.events=[{Target:"SLOT#20261219-1945",Actor:"canteen",Action:"capacity",Change:"1 → 2 bowls",At:slot.startsAt*1000}];
   board.more=true;
   board.next="00000000-0000-4000-a000-000000000005";
@@ -159,7 +240,7 @@ async function audit(browser) {
   await click("tab:Orders");
   assert.equal(await page.inputValue("#edit [name=name]"),"Draft");
   assert.deepEqual(errors,[]);
-  console.log("PASS loading, signup, zoom, retry, sellout, overdue ticket, mobile code, closed controls, missed confirmation, activity paging, draft retention");
+  console.log("PASS loading, signup, zoom, retry, mobile reserve, busy FIFO queue, lookup confirmation, sellout, overdue ticket, mobile code, closed controls, missed confirmation, activity paging, draft retention");
 }
 (async()=>{
   const browser=await chromium.launch({executablePath:"/usr/bin/chromium"});

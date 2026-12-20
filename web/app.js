@@ -28,8 +28,8 @@ const range = (s) => {
   const end = time(s.endsAt);
   return (start.slice(-2) === end.slice(-2) ? start.slice(0, -3) : start) + "–" + end;
 };
-const button = (text, action, cls = "", context = "") =>
-  `<button type="button" class="${cls}" data-do="${action}"${context ? ` aria-label="${esc(text + " · " + context)}"` : ""}>${text}</button>`;
+const button = (text, action, cls = "", context = "", description = "") =>
+  `<button type="button" class="${cls}" data-do="${action}"${description ? ` aria-describedby="${description}"` : ""}${context ? ` aria-label="${esc(text + " · " + context)}"` : ""}>${text}</button>`;
 const pill = (text, warm = false) =>
   `<span class="pill ${warm ? "warm" : ""}">${text}</span>`;
 function message(text, retry, confirmation = false) {
@@ -135,7 +135,7 @@ async function start() {
   }
   nav.hidden = false;
   const account = me.displayName || (me.role === "canteen" ? "Operator" : cap(me.user));
-  nav.innerHTML = `<b>${esc(account)}</b> · ${button("Sign out", "logout", "link")}`;
+  nav.innerHTML = `<b title="${esc(account)}">${esc(account)}</b> ${button("Sign out", "logout", "link")}`;
   if (!me.staff && "serviceWorker" in navigator && window.PushManager) {
     navigator.serviceWorker
       .register("/sw.js")
@@ -167,8 +167,8 @@ function setupAuth() {
     nav.replaceChildren(link);
   }
   $("#hero").innerHTML = `<section class="hero ${staff ? "staff-welcome" : ""}">
-    <div><b>${staff ? "Frostbite Kitchen" : "Campus winter fair"}</b>
-    <h1>${staff ? "Welcome back,<br>Canteen." : "Welcome to<br>Canteen Slots"}</h1>
+    <div><b>${staff ? "Frostbite Kitchen" : "Canteen Slots"}</b>
+    <h1>${staff ? "Staff dashboard" : "Winter fair pickup"}</h1>
     <p>${staff ? "Manage orders, stock and pickup times." : "Pick a dish and a time. Stay warm while we cook."}</p></div>${scene}</section>`;
   login.hidden = false;
   authView("login", false);
@@ -224,7 +224,7 @@ function authView(view, moveFocus = true) {
       '<p class="switch">Already registered? <button type="button" class="link" data-view="login">Sign in</button></p>';
   } else {
     login.innerHTML = heading(me.staff ? "Staff sign in" : "Student sign in",
-      me.staff ? "Use your canteen operator account." : "Reserve a serving and track your pickup.") +
+      me.staff ? "Manage orders and confirm pickups." : "Reserve a serving and track your pickup.") +
       authField("user", me.staff ? "Staff username" : register ? (me.demo ? "College email or demo username" : "College email") : "Student username",
         me.staff ? "Enter staff username" : register ? (me.demo ? "Enter email or username" : "Enter email") : "Enter student username", "username") +
       authField("password", "Password", "Enter your password", "current-password", "password") +
@@ -688,14 +688,16 @@ const day = (slot) => {
 };
 const upcoming = () => data.slots.filter(s => !data.upcoming || data.upcoming.includes(s.slotId));
 const hours = () => !data.rolling ? "" : upcoming().length
-  ? "Pickup hours · 10 AM–8 PM IST. Up to five windows appear at a time, updated every 15 minutes. Book before 7:45 PM IST."
+  ? "10 AM–8 PM IST · Book before 7:45 PM."
   : "No more pickup windows today. Tomorrow’s pickups start at 10 AM IST.";
+const schedule = () => data.rolling && upcoming().length
+  ? '<p class="schedule">Up to five windows appear at a time, updated every 15 minutes.</p>' : "";
 const itemById = (id) => data.items.find((i) => i.itemId === id);
 const windowById = (id) => data.slots.find((s) => s.slotId === id);
 const finished = o => ["Collected", "Missed"].includes(o.State);
 const active = () => data.orders.find(o => !finished(o));
 const overdue = s => (data.now ?? Date.now() / 1000) >= s.endsAt + s.Delay * 60;
-const priceNote = '<p class="price-note">Prices are for reference only. No payment is taken here.</p>';
+const priceNote = '<p class="price-note" id="price-note">Prices for reference only. No payment here.</p>';
 function pages() {
   if (!historyPage && !data.more) return "";
   return `<div class="row">${historyPage ? button("Newer", "page:" + (historyPage - 1), "soft") : ""}
@@ -710,7 +712,7 @@ let lastBanner,
   retrying = false;
 function hero(compact = false) {
   if (me.staff && me.user)
-    return `<section class="hero compact staff"><h1>Frostbite Kitchen</h1><span>Winter fair &nbsp; / &nbsp; ${day()}</span>${scene}</section>`;
+    return `<section class="hero compact staff"><h1>Frostbite Kitchen</h1><span>Staff dashboard</span>${scene}</section>`;
   return `<section class="hero ${compact ? "compact" : ""}"><div><b>Frostbite Kitchen</b><h1>Winter fair${compact ? "" : '<span class="wide"> kitchen</span>'}</h1><span>${day()}</span></div>${scene}</section>`;
 }
 // Illustrated fallback for rice dishes without an uploaded photo.
@@ -770,7 +772,6 @@ function draw() {
       selected = null;
     }
   }
-  $("#festival").textContent = "Campus winter fair   /   " + day();
   const banner = hero(!!selected || historyOpen || !!active());
   if (banner !== lastBanner) $("#hero").innerHTML = lastBanner = banner;
   const html = me.staff ? staffView() : studentView();
@@ -833,7 +834,8 @@ function dishSummary(item, snapshot = false) {
   // Historical orders use their own details, never a later menu photo or price.
   const dish = snapshot ? { itemId: item.ItemID || "masala-noodles", name: item.ItemName } : item;
   return `<article class="panel summary">${photo(dish)}<div>${snapshot ? orderInfo(item) :
-    `<h3>${esc(item.name)}</h3><p>1 serving · ${esc(item.dietaryLabel)} ${price(item.pricePaise)}</p>`}</div></article>`;
+    `<h3>${esc(item.name)}</h3><p>1 serving · ${esc(item.dietaryLabel)} ${price(item.pricePaise)}</p>
+     ${button("← Change item", "back", "link")}`}</div></article>`;
 }
 function description(i) {
   const copy = i.description || "";
@@ -864,25 +866,24 @@ function studentView() {
     const s = windowById(current.Slot),
       ready = current.State === "Ready";
     return (
-      `<div class="pickup current-ticket">${dishSummary(current, true)}<div>
+      `<div class="pickup current-ticket"><div>
  ${title("Your pickup")}
- <article class="panel stack ticket">
- <div class="rule">Show at pickup<strong class="code">${esc(current.Code)}</strong></div>
+ <article class="panel stack ticket${overdue(s) ? " late" : ready ? " ready" : ""}">
+ <div class="rule">Pickup code<strong class="code">${esc(current.Code)}</strong></div>
  ${overdue(s) ? '<p class="warn">Pickup window passed. Check with Frostbite Kitchen before returning. Staff can resolve a missed pickup.</p>' : ""}
- <div>${pill(ready ? "Ready for pickup" : s.Delay ? "Delayed by " + s.Delay + " min" : "Preparing", !ready && s.Delay)}
- <h3>${ready ? "Your order is ready" : overdue(s) ? "Check with the counter" : s.Delay ? "Return at " + time(s.startsAt + s.Delay * 60) : range(s)}</h3></div>
- <p>${ready ? "Show your code at Frostbite Kitchen." : day(s) + " · Frostbite Kitchen"}</p>
- ${s.Delay || ready ? `<p>Original window · ${range(s)} · ${day(s)}</p>` : ""}
- ${enabled ? pill("Alerts on") : alertsAvailable() ? button("Enable pickup alerts", "alert") : "<p>Alerts unavailable. Keep this page open for updates.</p>"}
- <p>Tracking updates automatically while this page is open.</p></article>
- ${historyLink}</div></div>`
+ <div>${pill(overdue(s) ? (ready ? "Ready · Window passed" : "Window passed") : ready ? "Ready for pickup" : s.Delay ? "Delayed by " + s.Delay + " min" : "Preparing", overdue(s) || (!ready && s.Delay))}
+ <h3>${overdue(s) ? "Check with the counter" : ready ? "Your order is ready" : s.Delay ? "Return at " + time(s.startsAt + s.Delay * 60) : range(s)}</h3></div>
+ <p>${ready && !overdue(s) ? "Show your code at Frostbite Kitchen." : day(s) + " · Frostbite Kitchen"}</p>
+ ${s.Delay || ready || overdue(s) ? `<p>Original window · ${range(s)} · ${day(s)}</p>` : ""}
+ <div class="tracking">${enabled ? pill("Alerts on") : alertsAvailable() ? button("Enable pickup alerts", "alert") : "<p>Pickup alerts unavailable.</p>"}
+ <p>Tracking updates automatically while this page is open.</p></div></article>
+ </div><div>${dishSummary(current, true)}${historyLink}</div></div>`
     );
   }
   if (selected) {
-    return `<div class="pickup"><div>${dishSummary(selected)}
-      ${button("← Change item", "back", "link")}</div><div>
-      ${title("Choose a pickup time", "", hours())}
-      <p>Reserve confirms one serving immediately. You can’t cancel or book again until you collect it or staff mark it missed after the pickup window ends, including any delay.</p>
+    return `<div class="pickup chooser">${dishSummary(selected)}<div>
+      ${title("Choose a pickup time", "", day())}
+      <p id="terms"><strong>Reserve confirms one serving immediately. No cancellations.</strong> You can book again after pickup or if staff mark it missed. They can do this only after the window ends, including any delay.</p>
       ${priceNote}
       <div class="stack">${upcoming().map((s) => {
         const can = s.open && s.remaining > 0;
@@ -891,24 +892,26 @@ function studentView() {
         return `<article class="panel stack"><div class="row">
           <h3>${range(s)}</h3>${pill(label, !can || s.remaining === 1)}</div>
           ${s.Delay ? "<p>Updated pickup · " + time(s.startsAt + s.Delay * 60) + "</p>" : ""}
-          ${can ? button("Reserve this window", "book:" + s.slotId, "", range(s)) : ""}</article>`;
+          ${can ? button("Reserve this window", "book:" + s.slotId, "", range(s) + (s.Delay ? " · Updated pickup " + time(s.startsAt + s.Delay * 60) : ""), "terms price-note") : ""}</article>`;
       }).join("")}</div>
       ${!upcoming().length || upcoming().some((s) => s.open && s.remaining) ? "" : "<p>No windows available. Check back soon.</p>"}
+      <p class="schedule">${hours()}</p>${schedule()}
       </div></div>`;
   }
   return (
-    title("Choose a dish", '<span class="sub">1 serving</span>', hours()) +
+    title("Choose a dish", '<span class="sub">1 serving</span>') +
+    (hours() ? `<p>${hours()}</p>` : "") +
     priceNote + '<div class="grid menu">' +
     (data.items
       .map(
         (i) => `<article class="panel food">${photo(i)}<div class="details">
- <div class="row"><h3>${esc(i.name)}</h3>${price(i.pricePaise)}</div>${description(i)}
- <div class="row meta"><span>${esc(i.dietaryLabel)}</span>
- <span class="${!i.available || i.remaining <= 2 ? "warn" : ""}">${!i.available ? "" : i.remaining == null ? "" : i.remaining + " left today"}</span></div>
- ${i.available && !upcoming().length ? "<button disabled>Closed today</button>" : i.available ? button("Choose a time", "choose:" + i.itemId, "", i.name) : "<button disabled>Sold out</button>"}</div></article>`,
+ <div class="row"><h3>${esc(i.name)}</h3><span class="sub">${esc(i.dietaryLabel)}</span></div>${description(i)}
+ <div class="row meta">${price(i.pricePaise)}
+ <span class="${!i.available || (i.remaining != null && i.remaining <= 2) ? "warn" : ""}">${!i.available ? "" : i.remaining == null ? "" : i.remaining + " left today"}</span></div>
+ ${i.available && !upcoming().length ? "<button disabled>Closed today</button>" : i.available ? button("Choose a time", "choose:" + i.itemId, "", i.name) : `<button disabled aria-label="Sold out · ${esc(i.name)}">Sold out</button>`}</div></article>`,
       )
       .join("") || "<p>The menu hasn’t opened yet.</p>") +
-    "</div>" +
+    "</div>" + schedule() +
     historyLink
   );
 }
@@ -920,8 +923,8 @@ function pickupDesk() {
     <form id="lookup" class="stack">
       <label for="code">Pickup code</label>
       <div class="row"><input id="code" required autocomplete="off" autocapitalize="characters"
-        spellcheck="false" placeholder="Enter student’s code">
-      <button type="submit" ${lookup?.pending ? "disabled" : ""}>${lookup?.pending ? "Checking…" : "Find order"}</button></div>
+        spellcheck="false" placeholder="8 characters" enterkeyhint="search">
+      <button id="find-order" type="submit" ${lookup?.pending ? "disabled" : ""}>${lookup?.pending ? "Checking…" : "Find order"}</button></div>
     </form>
     <div role="status">${match ? `<div class="row"><div><h3>${esc(match.name)}</h3><p>1 × ${esc(match.item)}</p></div>
       ${button("Confirm pickup", "collect:" + match.student + "." + match.id)}</div>` : esc(lookup?.error || "")}</div>
@@ -937,6 +940,8 @@ async function findPickup() {
   if (busy || board.inert || lookup?.pending) return;
   message("");
   const request = {code: $("#code").value.trim().toUpperCase(), pending: true};
+  // The submit button is disabled during lookup. Keep focus in the form.
+  if (document.activeElement === $("#find-order")) $("#code").focus({preventScroll: true});
   lookup = request;
   draw();
   try {
@@ -953,6 +958,20 @@ async function findPickup() {
     if (request.error) field.select();
   }
 }
+// Match the short reference in Activity. Disambiguate shared prefixes in the queue.
+function orderReferences(orders) {
+  const prefixes = new Map(), ids = new Map();
+  for (const {ID} of orders) {
+    const prefix = ID.slice(0, 8);
+    prefixes.set(prefix, (prefixes.get(prefix) || 0) + 1);
+    ids.set(ID, (ids.get(ID) || 0) + 1);
+  }
+  return ({ID, Student}) => {
+    const prefix = ID.slice(0, 8);
+    if (prefixes.get(prefix) === 1) return "Order " + prefix;
+    return "Order " + ID + (ids.get(ID) > 1 ? " · " + Student : "");
+  };
+}
 function staffView() {
   if (lookup?.match && !data.orders.some(o => o.ID === lookup.match.id &&
       o.Student === lookup.match.student && o.State === "Ready" && o.Revision === lookup.match.revision)) {
@@ -966,7 +985,7 @@ function staffView() {
       : ["Orders"];
   if (!tabs.includes(tab)) tab = tabs[0];
   const nav =
-    '<div class="tabs">' +
+    '<div class="tabs" role="group" aria-label="Kitchen views">' +
     tabs
       .map(
         (t) =>
@@ -978,22 +997,34 @@ function staffView() {
   if (tab === "Activity") return nav + activity() + pages();
   const control = tab === "Controls";
   const dashboard = operator && !control;
+  const activeOrders = data.orders.filter(o => !finished(o));
+  const orderRef = orderReferences(activeOrders);
+  const queues = new Map(data.slots.map(s => [s.slotId, {preparing: [], ready: []}]));
+  // The board is newest first. Walk backwards for FIFO within each state.
+  for (let i = activeOrders.length - 1; i >= 0; i--) {
+    const order = activeOrders[i];
+    const queue = queues.get(order.Slot);
+    if (queue) (order.State === "Ready" ? queue.ready : queue.preparing).push(order);
+  }
+  const work = dashboard && data.slots.find(s => queues.get(s.slotId).preparing.length);
   return (
     nav +
     title(
       control ? "Pickup windows" : "Live orders",
-      `<span id="connection" class="pill">Auto-refresh</span>`, hours(),
+      `<span id="connection" class="pill">Auto-refresh</span>`, control && upcoming().length ? hours() : "",
     ) +
+    (!upcoming().length
+      ? `<p class="service-day">${day()} · ${hours()}</p>` : "") +
     (dashboard ? pickupDesk() : "") +
+    (work && work !== data.slots[0]
+      ? button("Preparing · " + day(work) + " · " + range(work), "window:" + work.slotId, "soft work") : "") +
     (dashboard ? '<div class="stack dashboard">' : '<div class="grid">') +
     data.slots
       .map((s, index) => {
         const id = s.slotId,
           used = s.Capacity - s.remaining;
-        const orders = data.orders
-          .filter((o) => o.Slot === id && !finished(o))
-          .reverse();
-        const readyCount = orders.filter(o => o.State === "Ready").length;
+        const {preparing, ready} = queues.get(id);
+        const orders = preparing.concat(ready);
         const windowLabel = day(s) + " · " + range(s);
         const closed = data.rolling && !data.upcoming.includes(id);
         const field = (label, action, value, min, max) => {
@@ -1009,16 +1040,17 @@ function staffView() {
           ${field("Delay (minutes, max " + delayLimit + ")", "delay", s.Delay, 0, delayLimit)}
           <p>Pickup estimate · ${time(s.startsAt + s.Delay * 60)} IST</p>
           <small>Confirmed bookings stay valid.</small>`);
-        const summary = `<div class="row"><h3>${data.serviceDate && id.slice(0,8) !== data.serviceDate ? day(s) + " · " : ""}${range(s)}</h3>${pill(closed ? "Closed" : s.Paused ? "Paused" : !s.open ? "Closed" : s.remaining ? s.remaining + " left" : "Full", s.Paused || !s.remaining)}</div>
-          <p>${used} of ${s.Capacity} booked · ${orders.length - readyCount} preparing · ${readyCount} ready</p>
-          <p>${s.Delay ? s.Delay + " min delay" : "On time"}</p>`;
+        const summary = `<div class="window-info"><div class="row"><h3><small>${day(s)}</small>${range(s)}</h3>${pill(closed ? "Closed" : s.Paused ? "Paused" : !s.open ? "Closed" : s.remaining ? s.remaining + " left" : "Full", s.Paused || !s.remaining)}</div>
+          <p>${used} of ${s.Capacity} booked · ${preparing.length} preparing · ${ready.length} ready</p>
+          ${s.Delay ? `<p class="warn">${s.Delay} min delay · ${time(s.startsAt + s.Delay * 60)} IST</p>` : ""}</div>`;
         if (control) return `<section class="panel stack">${summary}${controls}</section>`;
         const queue = orders
          .map((o) => {
            const ready = o.State === "Ready",
              key = o.Student + "." + o.ID,
-             context = cap(o.Student) + " · " + windowLabel;
-           return `<article class="stack order${ready ? " ready" : ""}"><div class="row"><b>${esc(cap(o.Student))}</b>${pill(ready ? "Ready" : "Preparing", !ready)}</div>${orderInfo(o)}
+             context = orderRef(o) + " · " + (o.ItemName || "Masala noodles") + " · " + windowLabel;
+           return `<article tabindex="-1" id="order-${esc(key)}" class="stack order${ready ? " ready" : ""}"><div class="row"><h3>${orderName(o)}</h3>${pill(ready ? "Ready" : "Preparing", !ready)}</div>
+ <p>${esc(orderRef(o))} · 1 serving${o.DietaryLabel ? " · " + esc(o.DietaryLabel) : ""} ${price(o.PricePaise)}</p>
  ${!ready && (operator || me.role === "kitchen") ? button("Mark ready", "ready:" + key, "", context) : ""}
  ${operator && overdue(s) ? button("Mark missed", "missed:" + key, "link warn", context) : ""}
  </article>`;
@@ -1081,7 +1113,7 @@ function inventory() {
       .map(
         (i) => `<article class="panel inventory">
  ${photo(i)}<div><h3>${esc(i.name)}</h3><p>${price(i.pricePaise)} · ${esc(i.dietaryLabel)}</p></div>
- <div class="meta ${!i.available || i.remaining <= 2 ? "warn" : ""}">${archived ? "Archived · " : i.available ? "" : "Sold out · "}${i.remaining} of ${i.limit} left
+ <div class="meta ${!i.available || (i.remaining != null && i.remaining <= 2) ? "warn" : ""}">${archived ? "Archived · " : i.available ? "" : "Sold out · "}${i.remaining} of ${i.limit} left
  <meter aria-label="Stock remaining · ${esc(i.name)}" max="${i.limit || 1}" value="${i.remaining}"></meter></div>
  ${button(archived ? "Restore" : "Edit", (archived ? "restore:" : "edit:") + i.itemId, "soft", i.name)}</article>`,
       )
@@ -1307,6 +1339,7 @@ async function send(path, payload, upload, control) {
     if (isBook && sameBooking(payload, pendingBooking()))
       localStorage.removeItem(key);
   }
+  const readyWindow = payload.Action === "ready" && control?.closest(".window")?.id;
   const setting = path === "action" && ["capacity", "delay"].includes(payload.Action)
     ? payload.Action : null;
   const saveButton = () => setting && board.querySelector(`[data-do="${setting}:${payload.Target}"]`);
@@ -1379,7 +1412,12 @@ async function send(path, payload, upload, control) {
         if (saved && confirmed && saved.getClientRects().length) confirmPulse(saved);
         if (document.activeElement === document.body) {
           if (confirmed && payload.Action === "collect") $("#code")?.focus();
-          else if (saved && saved.getClientRects().length) saved.focus({preventScroll: true});
+          else if (confirmed && payload.Action === "ready") {
+            // The completed row moves below the queue. Keep focus near the next task.
+            const section = document.getElementById(readyWindow);
+            if (section) (section.querySelector(".order:not(.ready)") || section).focus();
+            else focusHeading();
+          } else if (saved && saved.getClientRects().length) saved.focus({preventScroll: true});
           else focusHeading();
         }
       }
@@ -1504,7 +1542,8 @@ document.addEventListener("click", async (e) => {
       payload.Student = order.Student;
       if (action === "missed") {
         const window = windowById(order.Slot);
-        if (!confirm(`Mark ${order.ItemName} (${day(window)} · ${range(window)}) missed for ${cap(order.Student)}? This closes the ticket permanently. The serving remains used and the student can book again.`)) return;
+        const orderRef = orderReferences(data.orders.filter(o => !finished(o)));
+        if (!confirm(`Mark ${order.ItemName} (${day(window)} · ${range(window)}) missed for ${orderRef(order)}? This closes the ticket permanently. The serving remains used and the student can book again.`)) return;
       }
       if (action === "collect") {
         const match = lookup?.match;
