@@ -6,7 +6,10 @@ const $ = (q) => document.querySelector(q),
 let me,
   data,
   busy = false,
+  sessionChanged = false,
   seq = 0,
+  refreshing = false,
+  checkingBooking = false,
   offline = false,
   enabled = false,
   old = "";
@@ -18,13 +21,18 @@ const fmt = (n, options) =>
   });
 const time = (n) => fmt(n, { hour: "numeric", minute: "2-digit" });
 
-const range = (s) => time(s.startsAt) + " – " + time(s.endsAt);
-const button = (text, action, cls = "") =>
-  `<button type="button" class="${cls}" data-do="${action}">${text}</button>`;
+const range = (s) => {
+  const start = time(s.startsAt);
+  const end = time(s.endsAt);
+  return (start.slice(-2) === end.slice(-2) ? start.slice(0, -3) : start) + "–" + end;
+};
+const button = (text, action, cls = "", context = "") =>
+  `<button type="button" class="${cls}" data-do="${action}"${context ? ` aria-label="${esc(text + " · " + context)}"` : ""}>${text}</button>`;
 const pill = (text, warm = false) =>
   `<span class="pill ${warm ? "warm" : ""}">${text}</span>`;
-function message(text, retry) {
-  if (retrying && !retry) return;
+function message(text, retry, confirmation = false) {
+  if (sessionChanged || (retrying && !retry)) return;
+  notice.toggleAttribute("data-confirmed", confirmation);
   notice.textContent = text;
   if (retry) {
     const b = document.createElement("button");
@@ -33,16 +41,45 @@ function message(text, retry) {
     notice.append(b);
   }
 }
+function pendingLabel(control, text) {
+  if (!control) return () => {};
+  const original = control.textContent;
+  control.setAttribute("aria-busy", "true");
+  control.textContent = text;
+  return () => {
+    control.textContent = original;
+    control.removeAttribute("aria-busy");
+  };
+}
+function confirmPulse(element) {
+  if (element?.animate && matchMedia("(prefers-reduced-motion: no-preference)").matches)
+    element.animate([{boxShadow: "0 0 0 3px var(--pine)", offset: 0.4}], 340);
+}
+function reloadSession() {
+  if (sessionChanged) return;
+  sessionChanged = true;
+  seq++;
+  board.inert = true;
+  board.replaceChildren();
+  nav.replaceChildren();
+  notice.textContent = "Session changed. Reloading…";
+  location.reload();
+}
 async function api(path, input, method = "POST", uploadId) {
+  if (sessionChanged) throw Error("Session changed");
+  const publicForm = path === "login" || path === "register";
   const res = await fetch("/api/" + path, {
     signal: AbortSignal.timeout(12000),
     cache: "no-store",
     ...(input
       ? {
           method,
-          headers: uploadId
-            ? { "Content-Type": input.type, "X-Action-ID": uploadId }
-            : { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": uploadId ? input.type : "application/json",
+            ...(uploadId ? { "X-Action-ID": uploadId } : {}),
+            // Compare the displayed account with the authenticated cookie server-side.
+            ...(publicForm ? {} : { "X-Canteen-Account": me.user }),
+          },
           body: uploadId ? input : JSON.stringify(input),
         }
       : {}),
@@ -50,8 +87,9 @@ async function api(path, input, method = "POST", uploadId) {
   if (path === "menu" && res.status === 403 && !input) return null;
   const out = await res.json().catch(() => null);
   if (res.ok && out === null) throw Error("Missing confirmation");
-  if (res.status === 401 && path !== "login") {
-    location.reload();
+  if (!publicForm && (res.status === 401 ||
+      (res.status === 409 && out?.error === "SESSION_CHANGED"))) {
+    reloadSession();
     throw Error("Sign in again");
   }
   if (!res.ok)
@@ -62,43 +100,18 @@ async function api(path, input, method = "POST", uploadId) {
 }
 async function start() {
   me = await api("session");
+  if (me.staff) {
+    document.title = "Canteen Slots · Canteen dashboard";
+    $('meta[name="description"]').content =
+      "Manage Frostbite Kitchen orders, daily stock and pickup windows.";
+  }
   if (!me.user) {
-    login.hidden = false;
-    $("#hero").innerHTML = hero();
-    nav.textContent = me.staff ? "Operator" : "Student";
-    $("#login h2").textContent = me.staff
-      ? "Staff sign in"
-      : "Sign in to reserve";
-    const accounts = me.staff
-      ? location.search.includes("legacy")
-        ? { mira: "Manager", ravi: "Kitchen", tara: "Pickup" }
-        : { canteen: "Operator" }
-      : { asha: "Student", dev: "Student" };
-    const select = login.elements.user;
-    select.replaceChildren(
-      ...Object.entries(accounts).map(
-        ([u, r]) => new Option(cap(u) + " · " + r, u),
-      ),
-    );
-    select.onchange = () =>
-      ($("#hint").textContent = me.demo
-        ? "Local demo password: " + select.value + "-snow26"
-        : "Use your assigned password.");
-    select.onchange();
-    if (me.staff && me.demo && !location.search.includes("legacy")) {
-      // Main still supports the original role-specific backend during integration.
-      const link = document.createElement("a");
-      link.hidden = true;
-      link.href = "?legacy";
-      link.className = "sub";
-      link.textContent = "Using the older three-role demo?";
-      login.append(link);
-    }
-
+    setupAuth();
     return;
   }
   nav.hidden = false;
-  nav.innerHTML = `<b>${me.role === "canteen" ? "Operator" : cap(me.user)}</b> · ${button("Sign out", "logout", "link")}`;
+  const account = me.displayName || (me.role === "canteen" ? "Operator" : cap(me.user));
+  nav.innerHTML = `<b>${esc(account)}</b> · ${button("Sign out", "logout", "link")}`;
   if (!me.staff && "serviceWorker" in navigator && window.PushManager) {
     navigator.serviceWorker
       .register("/sw.js")
@@ -113,31 +126,238 @@ async function start() {
       })
       .catch(() => message("Alerts unavailable. Check this page for updates."));
   }
+  if (!notice.textContent) message("Loading orders and menu…");
   await refresh();
-  const pending = localStorage.getItem(pendingKey());
-  if (pending && !me.staff && data && !retrying) {
-    const r = JSON.parse(pending);
-    if (data.slots.some((s) => s.slotId === r.slotId))
-      await send("bookings", r);
+}
+function setupAuth() {
+  $("main").classList.add("auth");
+  $("#festival").hidden = true;
+  const staff = me.staff;
+  // Local student and staff listeners use paired ports ten apart.
+  if (location.port) {
+    const portal = new URL("/", location.origin);
+    portal.port = Number(location.port) + (staff ? -10 : 10);
+    const link = document.createElement("a");
+    link.href = portal.href;
+    link.textContent = staff ? "Student sign in" : "Staff sign in";
+    nav.replaceChildren(link);
   }
+  $("#hero").innerHTML = `<section class="hero ${staff ? "staff-welcome" : ""}">
+    <div><b>${staff ? "Frostbite Kitchen" : "Campus winter fair"}</b>
+    <h1>${staff ? "Welcome back,<br>Canteen." : "Welcome to<br>Canteen Slots"}</h1>
+    <p>${staff ? "Manage orders, stock and pickup times." : "Pick a dish and a time. Stay warm while we cook."}</p></div>${scene}</section>`;
+  login.hidden = false;
+  authView("login", false);
+}
+
+function authField(name, label, placeholder, autocomplete, type = "text") {
+  const input = `<input id="auth-${name}" name="${name}" type="${type}" required
+    placeholder="${placeholder}" autocomplete="${autocomplete}"
+    ${name === "user" || name === "email" ? 'autocapitalize="none" spellcheck="false"' : ""}>`;
+  return `<div><label for="auth-${name}">${label}</label>${type === "password"
+    ? `<div class="secret">${input}<button type="button" class="link" aria-controls="auth-${name}"
+        aria-label="Show ${label.toLowerCase()}">Show</button></div>` : input}</div>`;
+}
+
+function demoHints() {
+  if (!me.demo) return "";
+  const legacy = me.staff && new URLSearchParams(location.search).has("legacy");
+  const users = !me.staff ? ["asha", "dev"] : legacy ? ["mira", "ravi", "tara"] : ["canteen"];
+  return `<details class="demo"><summary><strong>Local demo</strong>
+    <span class="row">${users.map(cap).join(" or ")}<span>Show login details</span><em>Hide login details</em></span></summary>
+    ${users.map(user => `<p data-demo="${user}">${user}: ${user}-snow26</p>`).join("")}
+    ${me.staff ? `<a href="${legacy ? "/" : "?legacy"}">${legacy ? "Single operator demo" : "Older three-role demo"}</a>` : ""}
+    </details>`;
+}
+
+function authView(view, moveFocus = true) {
+  const register = !me.staff && me.registration === true;
+  if (view !== "login" && !register) return;
+  login.dataset.view = view;
+  login.classList.toggle("success", view === "success");
+  const heading = (title, copy) => `<div><h2 tabindex="-1">${title}</h2><p id="auth-note" role="status">${copy}</p></div>`;
+  const submit = label => `<button class="primary" type="submit">${label}</button>`;
+  if (view === "success") {
+    login.innerHTML = `${picture(dishArt(0))}<b>STUDENT ACCOUNT</b>
+      ${heading("Account created", "Sign in with your college email to reserve your first meal.")}
+      <button type="button" class="primary" data-view="login">Continue to sign in</button>`;
+  } else if (view === "register") {
+    login.innerHTML = heading("Create account", "For students only. All fields are required.") +
+      authField("fullName", "Full name", "Enter your full name", "name") +
+      authField("email", "College email", "you@college.edu", "email", "email") +
+      authField("studentId", "Student ID or roll number", "Enter ID or roll number", "off") +
+      authField("password", "Password", "Create a password", "new-password", "password") +
+      authField("confirmPassword", "Confirm password", "Re-enter your password", "new-password", "password") +
+      submit("Create account") +
+      '<p class="switch">Already registered? <button type="button" class="link" data-view="login">Sign in</button></p>';
+  } else {
+    login.innerHTML = heading(me.staff ? "Staff sign in" : "Student sign in",
+      me.staff ? "Use your canteen operator account." : "Reserve a serving and track your pickup.") +
+      authField("user", me.staff ? "Staff username" : register ? "College email or demo username" : "Student username",
+        me.staff ? "Enter staff username" : register ? "Enter email or username" : "Enter student username", "username") +
+      authField("password", "Password", "Enter your password", "current-password", "password") +
+      submit(me.staff ? "Sign in as staff" : "Sign in") +
+      (register ? '<p class="switch">New here? <button type="button" class="link" data-view="register">Create account</button></p>' : "") +
+      demoHints();
+  }
+  if (moveFocus) login.querySelector("h2").focus();
+}
+login.addEventListener("click", e => {
+  const control = e.target.closest("button");
+  if (!control) return;
+  if (control.dataset.view) return authView(control.dataset.view);
+  if (!control.hasAttribute("aria-controls")) return;
+  const field = control.previousElementSibling;
+  field.type = field.type === "password" ? "text" : "password";
+  control.textContent = field.type === "password" ? "Show" : "Hide";
+  control.setAttribute("aria-label", control.textContent + " " + field.labels[0].textContent.toLowerCase());
+});
+
+function authErrors(errors, summary = "Check the marked fields below.") {
+  const note = $("#auth-note");
+  note.textContent = summary;
+  note.classList.add("warn");
+  for (const [name, text] of Object.entries(errors)) {
+    const field = login.elements[name];
+    const error = document.createElement("small");
+    error.className = "field-error";
+    error.id = field.id + "-error";
+    error.textContent = text;
+    field.setAttribute("aria-invalid", "true");
+    field.setAttribute("aria-describedby", error.id);
+    (field.closest(".secret") || field).after(error);
+  }
+  login.querySelector('[aria-invalid="true"]')?.focus();
 }
 login.onsubmit = async (e) => {
   e.preventDefault();
-  login.querySelector("button").disabled = true;
+  if (login.inert) return;
+  if (login.dataset.view === "success") return;
+  const register = login.dataset.view === "register";
+  if (register && (me.staff || !me.registration)) return;
+  for (const field of login.querySelectorAll("[aria-invalid]")) {
+    field.removeAttribute("aria-invalid");
+    field.removeAttribute("aria-describedby");
+  }
+  login.querySelectorAll(".field-error").forEach(el => el.remove());
+  const values = Object.fromEntries(new FormData(login));
+  const errors = {};
+  const invalid = {
+    INVALID_NAME: { fullName: "Enter your full name." },
+    INVALID_EMAIL: { email: "Enter a complete college email address." },
+    INVALID_STUDENT_ID: { studentId: "Enter a valid student ID or roll number." },
+    INVALID_PASSWORD: { password: "Use at least 8 characters and at most 72 UTF-8 bytes." },
+  };
+  if (register) {
+    for (const key of ["fullName", "studentId", "email"]) values[key] = values[key].trim();
+    if (!values.fullName) Object.assign(errors, invalid.INVALID_NAME);
+    if (!login.elements.email.validity.valid) Object.assign(errors, invalid.INVALID_EMAIL);
+    if (!values.studentId) Object.assign(errors, invalid.INVALID_STUDENT_ID);
+    if ([...values.password].length < 8 || new TextEncoder().encode(values.password).length > 72)
+      Object.assign(errors, invalid.INVALID_PASSWORD);
+    if (!values.confirmPassword || values.password !== values.confirmPassword)
+      errors.confirmPassword = "Passwords don’t match. Try again.";
+    delete values.confirmPassword;
+  } else {
+    values.user = values.user.trim();
+    if (!values.user) errors.user = me.staff ? "Enter your staff username." : "Enter your email or username.";
+    if (!values.password) errors.password = "Enter your password.";
+  }
+  if (Object.keys(errors).length) return authErrors(errors);
+  $("#auth-note").classList.remove("warn");
+  $("#auth-note").textContent = register ? "Creating account…" : "Signing in…";
+  const restore = pendingLabel(login.querySelector("[type=submit]"), $("#auth-note").textContent);
+  login.inert = true;
   try {
-    await api("login", Object.fromEntries(new FormData(login)));
-    location.reload();
+    const result = await api(register ? "register" : "login", values);
+    if (result !== true) throw Error("Unexpected response");
+    if (register) {
+      authView("success", false);
+      confirmPulse(login);
+    } else location.reload();
   } catch (err) {
-    message(err.message);
-    login.querySelector("button").disabled = false;
-    if (login.querySelector("a")) login.querySelector("a").hidden = false;
+    login.inert = false;
+    if (register && err.status === 400 && Object.hasOwn(invalid, err.message))
+      return authErrors(invalid[err.message]);
+    const summary = register && err.message === "ACCOUNT_EXISTS"
+      ? "An account already exists. Sign in or check your details."
+      : !register && err.status === 401
+        ? "Check your account and password."
+        : register && err.status === 403
+          ? "Registration is unavailable here."
+          : register
+            ? "We couldn’t confirm registration. Check your connection and try signing in before registering again."
+            : "Unable to confirm your request. Check your connection and try again.";
+    authErrors({}, summary);
+  } finally {
+    restore();
+    login.inert = false;
+    if (document.activeElement === document.body) login.querySelector("h2")?.focus();
   }
 };
 function pendingKey() {
   return "pending:" + me.event + ":" + me.user;
 }
+function pendingBooking() {
+  return JSON.parse(localStorage.getItem(pendingKey()) || "null");
+}
+function sameBooking(a, b) {
+  return a && b && a.requestId === b.requestId && a.slotId === b.slotId &&
+    a.itemId === b.itemId && a.itemVersion === b.itemVersion;
+}
+// A booking click must never double as consent to replay an earlier intent.
+function reconcileBooking() {
+  selected = null;
+  board.inert = true;
+  retrying = false;
+  checkingBooking = true;
+  message("Booking changed in another tab. Checking your orders…");
+  // A read started before the other tab committed may not include its order.
+  refreshing = false;
+  return refresh();
+}
+function showPending(request) {
+  selected = null;
+  historyOpen = false;
+  board.inert = true;
+  board.replaceChildren();
+  old = "";
+  const slot = windowById(request.slotId);
+  const item = itemById(request.itemId);
+  const dish = item && item.itemVersion === request.itemVersion
+    ? item.name : "original dish (menu may have changed)";
+  const when = slot ? range(slot) + " IST" : "original pickup window";
+  retrying = true;
+  message(`An earlier reservation is unconfirmed: ${dish}, ${when}. Retry only this reservation before choosing again.`, () => {
+    retrying = false;
+    book(request, true);
+  });
+  notice.querySelector("button").focus();
+}
+async function book(request, replay = false) {
+  if (busy || me.staff) return;
+  // Serialize the check and write across same-origin tabs. Never replace a
+  // different request or resurrect one another tab has already resolved.
+  const reserve = () => {
+    if (busy || retrying || checkingBooking || offline) return;
+    const pending = pendingBooking();
+    if (replay ? !sameBooking(request, pending) : pending)
+      return reconcileBooking();
+    if (!replay && (!selected || active() || board.inert ||
+        (data.dynamic && (selected.itemId !== request.itemId ||
+          selected.itemVersion !== request.itemVersion)))) {
+      message("Your selection changed. Review the menu before reserving.");
+      return refresh();
+    }
+    const control = board.querySelector(`[data-do="book:${CSS.escape(request.slotId)}"]`);
+    return send("bookings", request, null, control);
+  };
+  if (navigator.locks) return navigator.locks.request(pendingKey(), reserve);
+  return reserve();
+}
 async function refresh() {
-  if (!me?.user || busy || retrying) return;
+  if (sessionChanged || !me?.user || busy || retrying || refreshing) return;
+  refreshing = true;
   const ticket = ++seq;
   try {
     const [fresh, menu] = await Promise.all([api("board"), api("menu")]);
@@ -153,7 +373,7 @@ async function refresh() {
     ];
     if (ticket !== seq || busy) return;
     if (fresh.user !== me.user) {
-      location.reload();
+      reloadSession();
       return;
     }
     fresh.slots.sort((a, b) => a.startsAt - b.startsAt);
@@ -161,35 +381,88 @@ async function refresh() {
       (a, b) => b.Created - a.Created || a.ID.localeCompare(b.ID),
     );
     fresh.events.sort((a, b) => b.At - a.At);
+    const firstLoad = !data;
+    const previous = !me.staff && data && active();
+    const previousDelay = previous && windowById(previous.Slot).Delay;
     data = fresh;
-    board.inert = false;
-    if (offline) {
+    if (previous) {
+      const order = fresh.orders.find(o => o.ID === previous.ID);
+      const slot = order && windowById(order.Slot);
+      // Only retire a prior success. Errors and recovery actions take priority.
+      if (notice.hasAttribute("data-confirmed") && order &&
+          (order.State !== previous.State || slot.Delay !== previousDelay)) message("");
+      // Keep announcements outside the replaced board, even while viewing history.
+      if (order?.State === "Collected") {
+        if (!active()) void clearPickupAlerts();
+        $("#pickup-update").classList.toggle("collected", !active() && !historyOpen);
+        $("#pickup-update").textContent = "Order collected. See booking history.";
+      } else if (order?.State === "Ready" && previous.State !== "Ready")
+        $("#pickup-update").textContent = "Your order is ready for pickup.";
+      else if (order?.State === "Reserved" && slot.Delay !== previousDelay)
+        $("#pickup-update").textContent = "Updated pickup time: " + time(slot.startsAt + slot.Delay * 60) + " IST.";
+    } else if (!me.staff && active()) {
+      $("#pickup-update").classList.remove("collected");
+      $("#pickup-update").textContent = "";
+    }
+    const retryFocused = notice.contains(document.activeElement);
+    if (offline || checkingBooking || (firstLoad && notice.textContent === "Loading orders and menu…")) {
+      checkingBooking = false;
       offline = false;
       message("");
     }
     if (!me.staff) {
-      const pending = JSON.parse(localStorage.getItem(pendingKey()) || "null");
-      if (pending && fresh.orders.some((o) => o.ID === pending.requestId)) {
-        localStorage.removeItem(pendingKey());
-        message("Original booking recovered.");
+      const pending = pendingBooking();
+      if (pending) {
+        if (!fresh.orders.some(o => o.ID === pending.requestId))
+          return showPending(pending);
+        if (sameBooking(pending, pendingBooking()))
+          localStorage.removeItem(pendingKey());
+        selected = null;
+        message("Original booking recovered.", null, true);
       }
     }
+    board.inert = false;
     draw();
+    if (retryFocused) focusHeading();
   } catch (e) {
     if (ticket === seq) {
       console.error(e);
+      if (offline && notice.querySelector("button")) return;
       offline = true;
+      const indicator = $("#connection");
+      if (indicator) {
+        indicator.textContent = "Offline";
+        indicator.classList.add("warm");
+        old = "";
+      }
+      $("#archiveDialog[open]")?.close();
+      const interrupted = board.contains(document.activeElement);
       board.inert = true;
-      message("Unable to refresh. Displayed times may be outdated.", refresh);
+      message("Offline. Times and availability may be outdated.", refresh);
+      if (interrupted) notice.querySelector("button").focus();
     }
+  } finally {
+    if (ticket === seq) refreshing = false;
   }
 }
 async function bind(sub) {
   const { endpoint, keys } = sub.toJSON();
-  await api("alerts", { endpoint, keys });
+  if (await api("alerts", { endpoint, keys }) !== true) throw Error("Could not confirm alerts.");
   localStorage.setItem("alerts", me.user);
   enabled = true;
   draw();
+}
+async function clearPickupAlerts() {
+  if (me.staff || !navigator.serviceWorker) return;
+  try {
+    const registration = await navigator.serviceWorker.getRegistration();
+    if (!registration) return;
+    for (const alert of await registration.getNotifications()) {
+      if (alert.tag === "pickup" || alert.tag.startsWith("pickup:")) alert.close();
+    }
+  } catch {
+    // Browser notification cleanup must not block sign-out or live tracking.
+  }
 }
 async function alertMe() {
   if (!window.PushManager || !me.publicKey || !window.Notification)
@@ -206,7 +479,8 @@ async function alertMe() {
       applicationServerKey: me.publicKey,
     }));
   await bind(sub);
-  message("Pickup alerts enabled.");
+  message("Pickup alerts enabled.", null, true);
+  confirmPulse(notice);
 }
 const flake =
   '<path d="M0 -10V10M-8.66 -5L8.66 5M8.66 -5L-8.66 5" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"/>';
@@ -318,7 +592,7 @@ let lastBanner,
 function hero(compact = false) {
   if (me.staff && me.user)
     return `<section class="hero compact staff"><h1>Frostbite Kitchen</h1><span>Winter fair &nbsp; / &nbsp; ${day()}</span>${scene}</section>`;
-  return `<section class="hero ${compact ? "compact" : ""}"><div><b>Frostbite Kitchen</b><h1>Winter fair</h1><span>${day()}</span></div>${scene}</section>`;
+  return `<section class="hero ${compact ? "compact" : ""}"><div><b>Frostbite Kitchen</b><h1>Winter fair${compact ? "" : '<span class="wide"> kitchen</span>'}</h1><span>${day()}</span></div>${scene}</section>`;
 }
 // Illustrated fallback for rice dishes without an uploaded photo.
 function riceArt() {
@@ -363,7 +637,7 @@ board.addEventListener(
   true,
 );
 function draw() {
-  if (!data) return;
+  if (sessionChanged || !data) return;
   if (!me.staff && active()) selected = null;
   if (selected) {
     const fresh = itemById(selected.itemId);
@@ -385,41 +659,74 @@ function draw() {
     (i) => i.value !== i.defaultValue,
   );
   const focused = document.activeElement;
+  const action = focused?.dataset.do;
+  const hadFocus = board.contains(focused);
+  const expanded = [...board.querySelectorAll("details[open]")].map(d => d.id);
   board.innerHTML = old = html;
   for (const input of inputs) {
     const next = document.getElementById(input.id);
     if (next && next.dataset.revision === input.dataset.revision)
       next.value = input.value;
   }
-  if (focused?.id)
-    document.getElementById(focused.id)?.focus({ preventScroll: true });
+  for (const id of expanded) {
+    const disclosure = document.getElementById(id);
+    if (disclosure) disclosure.open = true;
+  }
+  if (hadFocus) {
+    const next = focused.id
+      ? document.getElementById(focused.id)
+      : action && [...board.querySelectorAll("[data-do]")].find(
+          (b) => b.dataset.do === action,
+        );
+    if (next && !next.disabled && next.getClientRects().length) {
+      next.focus();
+      if (focused.selectionStart != null && next.value === focused.value)
+        next.setSelectionRange(focused.selectionStart, focused.selectionEnd, focused.selectionDirection);
+    }
+    else focusHeading();
+  }
+}
+function focusHeading() {
+  const heading = board.querySelector("h2");
+  if (heading) {
+    heading.tabIndex = -1;
+    heading.focus();
+  }
 }
 function navigate() {
+  $("#pickup-update").classList.remove("collected");
   message("");
   old = "";
   draw();
   window.scrollTo(0, 0);
-  const heading = board.querySelector("h2");
-  if (heading) {
-    heading.tabIndex = -1;
-    heading.focus({ preventScroll: true });
-  }
+  focusHeading();
 }
 const title = (text, side = "", note = "") =>
   `<div class="title row"><div><h2>${esc(text)}</h2>${note ? `<p>${esc(note)}</p>` : ""}</div>${side}</div>`;
 const orderName = (o) => esc(o.ItemName || "Masala noodles");
 const orderInfo = (o) =>
   `<div class="row"><h3>${orderName(o)}</h3>${price(o.PricePaise)}</div><p>1 serving${o.DietaryLabel ? " · " + esc(o.DietaryLabel) : ""}</p>`;
+function dishSummary(item, snapshot = false) {
+  // Historical orders use their own details, never a later menu photo or price.
+  const dish = snapshot ? { itemId: item.ItemID || "masala-noodles", name: item.ItemName } : item;
+  return `<article class="panel summary">${photo(dish)}<div>${snapshot ? orderInfo(item) :
+    `<h3>${esc(item.name)}</h3><p>1 serving · ${esc(item.dietaryLabel)} ${price(item.pricePaise)}</p>`}</div></article>`;
+}
+function description(i) {
+  const copy = i.description || "";
+  if (copy.length <= 90) return `<p>${esc(copy)}</p>`;
+  return `<details id="details-${esc(i.itemId)}"><summary id="more-${esc(i.itemId)}" aria-label="Dish description · ${esc(i.name)}">Dish description</summary><p>${esc(copy)}</p></details>`;
+}
 function studentView() {
   if (historyOpen) {
     const past = data.orders.filter((o) => o.State === "Collected");
     return (
-      title("Booking history", button("← Back", "back", "link")) +
+      title("Booking history", button(active() ? "Back to pickup" : "Back to menu", "back", "link")) +
       '<div class="stack">' +
       (past
         .map(
           (o) =>
-            `<article class="panel stack">${orderInfo(o)}<div class="row">${pill("Collected")}<p>${range(windowById(o.Slot))} · ${day()}</p></div></article>`,
+            `<article class="panel stack">${dishSummary(o, true)}<div class="row">${pill("Collected")}<p>${range(windowById(o.Slot))} · ${day()}</p></div></article>`,
         )
         .join("") || "<p>No collected orders yet.</p>") +
       "</div>"
@@ -434,48 +741,45 @@ function studentView() {
     const s = windowById(current.Slot),
       ready = current.State === "Ready";
     return (
-      `<article class="panel stack ticket">
- <div class="row">${pill(ready ? "Ready for pickup" : s.Delay ? "Delayed by " + s.Delay + " min" : "Preparing", !ready && s.Delay)}<small>${day()}</small></div>
- <h2>${ready ? "Come to Frostbite Kitchen" : s.Delay ? "Return at " + time(s.startsAt + s.Delay * 60) : range(s)}</h2>
- ${orderInfo(current)}
- <p>${s.Delay ? "Original window" : "Pickup window"} · ${range(s)}</p>
- <div class="rule">Your pickup code<strong class="code">${esc(current.Code)}</strong><p>Show this code at the stall when your order is ready.</p></div>
+      `<div class="pickup">${dishSummary(current, true)}<div>
+ ${title("Your pickup")}
+ <article class="panel stack ticket">
+ <div>${pill(ready ? "Ready for pickup" : s.Delay ? "Delayed by " + s.Delay + " min" : "Preparing", !ready && s.Delay)}
+ <h3>${ready ? "Your order is ready" : s.Delay ? "Return at " + time(s.startsAt + s.Delay * 60) : range(s)}</h3></div>
+ <p>${ready ? "Show your code at Frostbite Kitchen." : day() + " · Frostbite Kitchen"}</p>
+ ${s.Delay || ready ? `<p>Original window · ${range(s)} · ${day()}</p>` : ""}
+ <div class="rule">Show at pickup<strong class="code">${esc(current.Code)}</strong></div>
  ${enabled ? pill("Alerts on") : button("Enable pickup alerts", "alert")}
- <p>Tracking updates automatically while this page is open.</p></article>` +
-      historyLink
+ <p>Tracking updates automatically while this page is open.</p></article>
+ ${historyLink}</div></div>`
     );
   }
   if (selected) {
-    return (
-      title(selected.name, button("← Menu", "back", "link")) +
-      `<div class="row"><p>1 serving · ${esc(selected.dietaryLabel)} · ${day()}</p>${price(selected.pricePaise)}</div>` +
-      title("Choose a pickup window") +
-      '<div class="grid">' +
-      data.slots
-        .map((s) => {
-          const can = s.open && s.remaining > 0;
-          return `<article class="panel stack"><h3>${range(s)}</h3>
- <div class="row">${pill(!s.open ? (s.Paused ? "Paused" : "Closed") : s.remaining ? s.remaining + " left" : "Full", !can || s.remaining === 1)}
- ${can ? button("Reserve →", "book:" + s.slotId) : ""}</div>
- ${s.Delay ? "<p>Updated pickup · " + time(s.startsAt + s.Delay * 60) + "</p>" : ""}</article>`;
-        })
-        .join("") +
-      "</div>" +
-      (data.slots.some((s) => s.open && s.remaining)
-        ? ""
-        : "<p>No windows available. Check back soon.</p>")
-    );
+    return `<div class="pickup"><div>${dishSummary(selected)}
+      ${button("← Change item", "back", "link")}</div><div>
+      ${title("Choose a pickup time")}
+      <div class="stack">${data.slots.map((s) => {
+        const can = s.open && s.remaining > 0;
+        const label = !s.open ? (s.Paused ? "Paused" : "Closed") :
+          !s.remaining ? "Full" : s.remaining === 1 ? "1 spot left" : s.remaining + " spots left";
+        return `<article class="panel stack"><div class="row">
+          <h3>${range(s)}</h3>${pill(label, !can || s.remaining === 1)}</div>
+          ${s.Delay ? "<p>Updated pickup · " + time(s.startsAt + s.Delay * 60) + "</p>" : ""}
+          ${can ? button("Reserve this window", "book:" + s.slotId, "", range(s)) : ""}</article>`;
+      }).join("")}</div>
+      ${data.slots.some((s) => s.open && s.remaining) ? "" : "<p>No windows available. Check back soon.</p>"}
+      </div></div>`;
   }
   return (
-    title("Choose one item", '<span class="sub">' + day() + "</span>") +
+    title("Choose a dish", '<span class="sub">1 serving</span>') +
     '<div class="grid menu">' +
     (data.items
       .map(
         (i) => `<article class="panel food">${photo(i)}<div class="details">
- <div class="row"><h3>${esc(i.name)}</h3>${price(i.pricePaise)}</div><p>${esc(i.description)}</p>
- <div class="row meta"><span class="${/non/i.test(i.dietaryLabel) ? "warn" : ""}">${esc(i.dietaryLabel)}</span>
+ <div class="row"><h3>${esc(i.name)}</h3>${price(i.pricePaise)}</div>${description(i)}
+ <div class="row meta"><span>${esc(i.dietaryLabel)}</span>
  <span class="${!i.available || i.remaining <= 2 ? "warn" : ""}">${!i.available ? "Sold out" : i.remaining == null ? "" : i.remaining + " left today"}</span></div>
- ${i.available ? button("Choose a time", "choose:" + i.itemId) : "<button disabled>Sold out</button>"}</div></article>`,
+ ${i.available ? button("Choose a time", "choose:" + i.itemId, "", i.name) : "<button disabled>Sold out</button>"}</div></article>`,
       )
       .join("") || "<p>The menu hasn’t opened yet.</p>") +
     "</div>" +
@@ -503,54 +807,67 @@ function staffView() {
   if (tab === "Menu") return nav + (editor ? editView() : inventory());
   if (tab === "Activity") return nav + activity();
   const control = tab === "Controls";
+  const dashboard = operator && !control;
   return (
     nav +
     title(
       control ? "Pickup windows" : "Live orders",
-      pill(offline ? "Offline" : "Auto-refresh", offline),
+      `<span id="connection" class="pill">Auto-refresh</span>`,
     ) +
-    '<div class="grid">' +
+    (dashboard ? '<div class="stack dashboard">' : '<div class="grid">') +
     data.slots
-      .map((s) => {
+      .map((s, index) => {
         const id = s.slotId,
           used = s.Capacity - s.remaining;
         const orders = data.orders
           .filter((o) => o.Slot === id && o.State !== "Collected")
           .reverse();
-        const field = (label, action, value, min, max) =>
-          `<label>${label}<div class="row"><input id="${action + id}" data-revision="${s.Revision}" type="number" min="${min}" max="${max}" value="${value}" required>${button("Save", action + ":" + id, "soft")}</div></label>`;
-        return `<section class="panel stack"><div class="row"><h3>${range(s)}</h3>${pill(s.Paused ? "Paused" : !s.open ? "Closed" : s.remaining ? s.remaining + " left" : "Full", s.Paused || !s.remaining)}</div>
- <p>${used} of ${s.Capacity} booked · ${s.Delay ? s.Delay + " min delay" : "On time"}</p>
- ${
-   control
-     ? field("Capacity (servings)", "capacity", s.Capacity, used, 999) +
-       field("Delay (minutes)", "delay", s.Delay, 0, 180) +
-       button(
-         s.Paused ? "Resume bookings" : "Pause bookings",
-         (s.Paused ? "resume:" : "pause:") + id,
-         s.Paused ? "" : "amber",
-       ) +
-       "<small>Confirmed bookings stay valid.</small>"
-     : orders
+        const readyCount = orders.filter(o => o.State === "Ready").length;
+        const field = (label, action, value, min, max) => {
+          const name = action + id;
+          return `<div class="stack field"><label for="${name}">${label}</label>
+            <div class="row"><input id="${name}" aria-label="${label} · ${range(s)}" data-revision="${s.Revision}" type="number" min="${min}" max="${max}" value="${value}" required>
+            ${button("Save", action + ":" + id, "soft", label + " · " + range(s))}</div></div>`;
+        };
+        const controls = `
+          ${button(s.Paused ? "Resume bookings" : "Pause bookings", (s.Paused ? "resume:" : "pause:") + id, s.Paused ? "" : "amber", range(s))}
+          ${field("Capacity (servings)", "capacity", s.Capacity, used, 999)}
+          ${field("Delay (minutes)", "delay", s.Delay, 0, 180)}
+          <p>Pickup estimate · ${time(s.startsAt + s.Delay * 60)} IST</p>
+          <small>Confirmed bookings stay valid.</small>`;
+        const summary = `<div class="row"><h3>${range(s)}</h3>${pill(s.Paused ? "Paused" : !s.open ? "Closed" : s.remaining ? s.remaining + " left" : "Full", s.Paused || !s.remaining)}</div>
+          <p>${used} of ${s.Capacity} booked · ${orders.length - readyCount} preparing · ${readyCount} ready</p>
+          <p>${s.Delay ? s.Delay + " min delay" : "On time"}</p>`;
+        if (control) return `<section class="panel stack">${summary}${controls}</section>`;
+        const queue = orders
          .map((o) => {
            const ready = o.State === "Ready",
-             key = o.Student + "." + o.ID;
-           return `<article class="stack order"><div class="row"><b>${esc(cap(o.Student))}</b>${pill(ready ? "Ready" : "Preparing", !ready)}</div>${orderInfo(o)}
- ${ready ? (operator || me.role === "pickup" ? `<label>Pickup code<input id="code${key}" required autocomplete="off" autocapitalize="characters" placeholder="Enter student’s code"></label>${button("Verify & collect", "collect:" + key)}` : "") : operator || me.role === "kitchen" ? button("Mark ready", "ready:" + key) : ""}
+             key = o.Student + "." + o.ID,
+             context = cap(o.Student) + " · " + range(s);
+           return `<article class="stack order${ready ? " ready" : ""}"><div class="row"><b>${esc(cap(o.Student))}</b>${pill(ready ? "Ready" : "Preparing", !ready)}</div>${orderInfo(o)}
+ ${ready ? (operator || me.role === "pickup" ? `<label>Pickup code<input id="code${key}" aria-label="Pickup code · ${esc(context)}" required autocomplete="off" autocapitalize="characters" placeholder="Enter student’s code"></label>${button("Verify & collect", "collect:" + key, "", context)}` : "") : operator || me.role === "kitchen" ? button("Mark ready", "ready:" + key, "", context) : ""}
  </article>`;
          })
-         .join("") || "<p>No active orders in this window.</p>"
- }</section>`;
+         .join("") || "<p>No active orders in this window.</p>";
+        const next = data.slots[index + 1];
+        const jump = dashboard && next
+          ? button("View " + time(next.startsAt) + " window", "window:" + next.slotId, "soft")
+          : "";
+        const sidebar = dashboard ? `<aside class="stack">
+          <section class="panel stack"><h3>Window controls</h3>${controls}</section>
+          ${s === data.slots[0] ? activity(true) : ""}
+        </aside>` : "";
+        return `<section class="window" id="window-${esc(id)}" tabindex="-1"><div class="stack">${summary}${queue}${jump}</div>${sidebar}</section>`;
       })
       .join("") +
     "</div>"
   );
 }
-function activity() {
+function activity(recent = false) {
+  const entries = recent ? data.events.slice(0, 3) : data.events;
   return (
-    title("Activity") +
-    '<div class="stack">' +
-    (data.events
+    (recent ? '<section class="panel stack"><h3>Recent activity</h3>' : title("Activity") + '<section class="stack">') +
+    (entries
       .map((e) => {
         let change = e.Change;
         const slot = windowById(e.Target.replace(/^SLOT#/, ""));
@@ -575,10 +892,10 @@ function activity() {
             change = "Menu updated";
           }
         }
-        return `<article class="panel"><div class="row"><b>${esc(cap(e.Actor))} · ${esc(e.Action)}</b><small>${time(e.At / 1000)} IST</small></div><p>${esc(change)}</p></article>`;
+        return `<article class="${recent ? "event" : "panel"}"><div class="row"><b>${esc(cap(e.Actor))} · ${esc(e.Action)}</b><small>${time(e.At / 1000)} IST</small></div><p>${esc(change)}</p></article>`;
       })
       .join("") || "<p>Changes to orders and windows will appear here.</p>") +
-    "</div>"
+    "</section>"
   );
 }
 function inventory() {
@@ -589,8 +906,8 @@ function inventory() {
         (i) => `<article class="panel inventory">
  ${photo(i)}<div><h3>${esc(i.name)}</h3><p>${price(i.pricePaise)} · ${esc(i.dietaryLabel)}</p></div>
  <div class="meta ${!i.available || i.remaining <= 2 ? "warn" : ""}">${archived ? "Archived · " : i.available ? "" : "Sold out · "}${i.remaining} of ${i.limit} left
- <meter max="${i.limit || 1}" value="${i.remaining}"></meter></div>
- ${button(archived ? "Restore" : "Edit", (archived ? "restore:" : "edit:") + i.itemId, "soft")}</article>`,
+ <meter aria-label="Stock remaining · ${esc(i.name)}" max="${i.limit || 1}" value="${i.remaining}"></meter></div>
+ ${button(archived ? "Restore" : "Edit", (archived ? "restore:" : "edit:") + i.itemId, "soft", i.name)}</article>`,
       )
       .join("");
   const past = list(true);
@@ -598,7 +915,7 @@ function inventory() {
     title(
       "Menu & stock",
       button("+ Add item", "add"),
-      "Daily limits cover all pickup windows · " + day(),
+      "Daily stock is shared across pickup windows · " + day(),
     ) +
     '<div class="stack">' +
     (list(false) || "<p>Add a dish to open your menu.</p>") +
@@ -622,9 +939,9 @@ function editView() {
  <label>Dietary label<select name="diet">${[...new Set(["Veg", "Non-veg", i.dietaryLabel])].map((d) => `<option ${d === i.dietaryLabel ? "selected" : ""}>${esc(d)}</option>`).join("")}</select></label></div>
  <label>Daily stock limit<input type="number" required name="limit" min="${i.accepted}" max="1000000" value="${i.limit}"></label>
  <p id="estimate" aria-live="polite">${estimate(i.limit)}</p>
+ <button type="submit">${i.itemId ? "Save changes" : "Publish item"}</button>
  ${i.itemId ? button(i.manualAvailable ? "Mark sold out" : "Reopen item", "manual", "amber") : ""}
- <button>${i.itemId ? "Save changes" : "Publish item"}</button>
- ${i.itemId ? button("Archive item", "confirmArchive", "link warn") : ""}</form><dialog id="archiveDialog"><section class="ticket panel stack"><h2>Archive ${esc(i.name)}?</h2><p>This hides the item from students. Existing orders stay valid. You can restore it from the menu.</p>${button("Confirm archive", "archive", "amber")}${button("Cancel", "cancelArchive", "soft")}</section></dialog>`
+ ${i.itemId ? button("Archive item", "confirmArchive", "link warn") : ""}</form><dialog id="archiveDialog" aria-labelledby="archiveTitle" aria-describedby="archiveNote"><section class="ticket panel stack"><h2 id="archiveTitle">Archive ${esc(i.name)}?</h2><p id="archiveNote">This hides the item from students. Existing orders stay valid. You can restore it from the menu.</p><button type="button" class="soft" data-do="cancelArchive" autofocus>Cancel</button>${button("Confirm archive", "archive", "amber")}</section></dialog>`
   );
 }
 function estimate(limit) {
@@ -670,13 +987,14 @@ function closeEdit() {
   clearPreview();
   editor = null;
 }
-function menuSave(i, fields, file) {
+function menuSave(i, fields, file, control = $("#edit [type=submit]")) {
   const payload = { actionId: crypto.randomUUID(), ...fields };
   if (i.itemId) payload.revision = i.revision;
   return send(
     i.itemId ? "menu/" + i.itemId : "menu",
     payload,
     file ? { file, id: crypto.randomUUID() } : null,
+    control,
   );
 }
 board.addEventListener("submit", (e) => {
@@ -707,22 +1025,44 @@ const failures = {
   IMAGE_TOO_LARGE: "Use a smaller photo, up to 4 MB and 8 megapixels.",
   INVALID_ITEM: "Check the item details and shorten any long text.",
 };
-async function send(path, payload, upload) {
-  if (busy) return;
+function actionFeedback(path, payload) {
+  if (path === "bookings") return ["Reserving…", "Your order is reserved."];
+  if (path === "menu") return ["Publishing…", "Item published."];
+  if (path.startsWith("menu/")) {
+    if (payload.archived === true) return ["Archiving…", "Item archived."];
+    if (payload.archived === false) return ["Restoring…", "Item restored."];
+    if (payload.manualAvailable != null)
+      return payload.manualAvailable ? ["Reopening…", "Item reopened."] : ["Updating…", "Item marked sold out."];
+    return ["Saving…", "Menu item saved."];
+  }
+  switch (payload.Action) {
+    case "ready": return ["Marking ready…", "Order marked ready."];
+    case "collect": return ["Verifying…", "Pickup verified. Order collected."];
+    case "pause": return ["Pausing…", "Bookings paused for this window."];
+    case "resume": return ["Resuming…", "Bookings resumed for this window."];
+    default: return ["Saving…", "Saved."];
+  }
+}
+async function send(path, payload, upload, control) {
+  if (sessionChanged || busy) return;
   busy = true;
   seq++;
+  refreshing = false; // A mutation invalidates the older read.
   board.inert = true;
   const isBook = path === "bookings",
     key = pendingKey();
   function forget() {
-    if (
-      isBook &&
-      JSON.parse(localStorage.getItem(key) || "null")?.requestId ===
-        payload.requestId
-    )
+    if (isBook && sameBooking(payload, pendingBooking()))
       localStorage.removeItem(key);
   }
-  message("Saving…");
+  const setting = path === "action" && ["capacity", "delay"].includes(payload.Action)
+    ? payload.Action : null;
+  const saveButton = () => setting && board.querySelector(`[data-do="${setting}:${payload.Target}"]`);
+  const [pending, success] = actionFeedback(path, payload);
+  const restore = pendingLabel(control, pending);
+  const context = setting && `${cap(setting)} for ${range(windowById(payload.Target))}`;
+  let confirmed = false;
+  message(setting ? `${context} · Saving…` : pending);
   try {
     if (isBook) localStorage.setItem(key, JSON.stringify(payload));
     if (upload && !payload.image)
@@ -734,30 +1074,34 @@ async function send(path, payload, upload) {
       payload,
       path.startsWith("menu/") ? "PATCH" : "POST",
     );
+    if ((path === "action" && out !== true) ||
+        (isBook && !["BOOKED", "REPLAYED"].includes(out.status)) ||
+        (path.startsWith("menu") && !out.itemId))
+      throw Error("Missing confirmation");
+    confirmed = true;
     forget();
     if (isBook) selected = null;
     if (isBook || path.startsWith("menu")) window.scrollTo(0, 0);
     if (path.startsWith("menu")) closeEdit();
-    message(
-      isBook
-        ? out.status === "REPLAYED"
-          ? "Original booking recovered."
-          : "Your order is reserved."
-        : payload.Action === "collect"
-          ? "Pickup verified. Order collected."
-          : "Saved.",
-    );
+    message(isBook && out.status === "REPLAYED" ? "Original booking recovered."
+      : setting ? `${context} saved.` : success, null, true);
+    if (!setting) confirmPulse(notice);
   } catch (e) {
+    // The original owner must still be able to reconcile this request.
+    if (sessionChanged) return;
     if (!e.status || e.status >= 500) {
       retrying = true;
       message("Waiting for confirmation. Retry the same request.", () => {
         retrying = false;
-        send(path, payload, upload);
+        if (isBook) book(payload, true);
+        else send(path, payload, upload, control);
       });
-      notice.querySelector("button").disabled = true;
+      const retry = notice.querySelector("button");
+      retry.disabled = true;
       setTimeout(() => {
-        if (retrying && notice.querySelector("button"))
-          notice.querySelector("button").disabled = false;
+        if (!retrying || !retry.isConnected) return;
+        retry.disabled = false;
+        if (document.activeElement === document.body) retry.focus();
       }, 2000);
       return;
     }
@@ -766,33 +1110,75 @@ async function send(path, payload, upload) {
     if (e.message === "STALE_REVISION") closeEdit();
     message(failures[e.message] || e.message);
   } finally {
+    restore();
     busy = false;
     board.inert = true;
-    if (!retrying) await refresh();
+    if (!sessionChanged && !retrying) {
+      await refresh();
+      if (!offline && !sessionChanged) {
+        // Refresh can replace the entire window, including the original button.
+        const saved = saveButton();
+        if (saved && confirmed && saved.getClientRects().length) confirmPulse(saved);
+        if (document.activeElement === document.body) {
+          if (saved && saved.getClientRects().length) saved.focus({preventScroll: true});
+          else focusHeading();
+        }
+      }
+    }
   }
 }
 document.addEventListener("click", async (e) => {
   const b = e.target.closest("[data-do]");
   if (!b || (board.inert && board.contains(b))) return;
   e.preventDefault();
-  if (busy) return;
+  if (busy || b.hasAttribute("aria-busy")) return;
   const [action, target] = b.dataset.do.split(":");
   try {
     if (action === "logout") {
-      await api("logout", {});
+      const restore = pendingLabel(b, "Signing out…");
+      try {
+        await api("logout", {});
+      } catch {
+        if (sessionChanged) return;
+        restore();
+        const warning = "Sign out failed. You may still be signed in.";
+        if (retrying || offline) {
+          if (!notice.querySelector(".logout-error")) {
+            const error = document.createElement("p");
+            error.className = "logout-error";
+            error.textContent = warning;
+            notice.prepend(error);
+          }
+        } else message(warning, refresh);
+        return;
+      }
+      await clearPickupAlerts();
       localStorage.removeItem("alerts");
       location.reload();
       return;
     }
-    if (action === "alert") return await alertMe();
+    if (action === "window") {
+      const section = document.getElementById("window-" + target);
+      section?.focus({ preventScroll: true });
+      section?.scrollIntoView({ block: "start" });
+      return;
+    }
+    if (action === "alert") {
+      const restore = pendingLabel(b, "Enabling alerts…");
+      try { await alertMe(); } finally { restore(); }
+      return;
+    }
     if (action === "choose") {
       selected = itemById(target);
       return navigate();
     }
     if (action === "back" || action === "history") {
       historyOpen = action === "history";
+      const dish = action === "back" && selected;
       selected = null;
-      return navigate();
+      navigate();
+      if (dish) board.querySelector(`[data-do="choose:${CSS.escape(dish.itemId)}"]`)?.focus();
+      return;
     }
     if (action === "tab") {
       closeEdit();
@@ -810,10 +1196,10 @@ document.addEventListener("click", async (e) => {
     if (action === "cancelArchive") return $("#archiveDialog").close();
     if (action === "archive") {
       $("#archiveDialog").close();
-      return menuSave(editor, { archived: true });
+      return menuSave(editor, { archived: true }, null, $('[data-do="confirmArchive"]'));
     }
     if (action === "restore")
-      return menuSave(itemById(target), { archived: false });
+      return menuSave(itemById(target), { archived: false }, null, b);
     if (action === "manual") {
       const form = $("#edit");
       const dirty =
@@ -822,12 +1208,11 @@ document.addEventListener("click", async (e) => {
         ) || form.elements.diet.value !== editor.dietaryLabel;
       if (dirty && !confirm("Change availability and discard unsaved edits?"))
         return;
-      return menuSave(editor, { manualAvailable: !editor.manualAvailable });
+      return menuSave(editor, { manualAvailable: !editor.manualAvailable }, null, b);
     }
     if (action === "book") {
-      const pending = JSON.parse(localStorage.getItem(pendingKey()) || "null");
-      if (pending) return send("bookings", pending);
-      return send("bookings", {
+      if (!selected || me.staff) return;
+      return await book({
         requestId: crypto.randomUUID(),
         slotId: target,
         ...(data.dynamic
@@ -858,10 +1243,14 @@ document.addEventListener("click", async (e) => {
         payload.Code = input.value.trim();
       }
     }
-    await send("action", payload);
+    await send("action", payload, null, b);
   } catch (err) {
     message(err.message);
   }
+});
+window.addEventListener("storage", (event) => {
+  if (!me?.user || me.staff || event.key !== pendingKey() || busy) return;
+  reconcileBooking();
 });
 start().catch((err) => message(err.message, () => location.reload()));
 setInterval(() => {

@@ -20,7 +20,7 @@ try {
     git archive --format=zip "--output=$archive" $commit -- '*.go' go.mod go.sum
     if ($LASTEXITCODE -ne 0) { throw 'Could not snapshot the Go backend.' }
     Expand-Archive -LiteralPath $archive -DestinationPath $folder.FullName
-    Copy-Item -LiteralPath index.html,app.js,sw.js -Destination $folder.FullName
+    Copy-Item -LiteralPath index.html,app.js,sw.js,winter-fair.png -Destination $folder.FullName
     Set-Location $folder.FullName
     $env:CANTEEN_STORE = 'local'
     $env:EXTENDDB_ENDPOINT = 'http://127.0.0.1:18080'
