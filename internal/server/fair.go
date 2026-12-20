@@ -19,6 +19,7 @@ import (
 )
 
 type identityKey struct{}
+type displayKey struct{}
 
 func owner(c context.Context) string { u, _ := c.Value(identityKey{}).(string); return u }
 func bookingKey(c context.Context, id string) string {
@@ -250,6 +251,14 @@ func (f *fair) routes(staff bool) http.Handler {
 			return
 		}
 		ctx := context.WithValue(r.Context(), identityKey{}, user)
+		ctx = context.WithValue(ctx, displayKey{}, ss.displayName)
+		if calendar.rolling {
+			if err := f.lockSchedule(ctx, time.Now); err != nil {
+				fail(w, 503, "Could not refresh pickup windows")
+				return
+			}
+			defer calendar.RUnlock()
+		}
 		if r.Method == "GET" && strings.HasPrefix(r.URL.Path, "/api/images/") {
 			f.photo(ctx, w, r.URL.Path)
 			return
@@ -281,6 +290,11 @@ func (f *fair) routes(staff bool) http.Handler {
 		case "POST /api/bookings":
 			if !staff {
 				a.book(w, r.WithContext(ctx))
+				return
+			}
+		case "POST /api/pickup":
+			if staff {
+				f.lookupPickup(ctx, w, r)
 				return
 			}
 		case "POST /api/action":
@@ -361,5 +375,20 @@ func (f *fair) board(ctx context.Context, w http.ResponseWriter) {
 			events = append(events, entry{value(row, "actor"), value(row, "action"), value(row, "target"), value(row, "change"), integer(row, "at")})
 		}
 	}
-	respond(w, 200, map[string]any{"slots": slots, "orders": orders, "events": events, "user": user})
+	visible := map[string]bool{}
+	for _, id := range windows {
+		visible[id] = true
+	}
+	for _, o := range orders {
+		if role != "canteen" || o.State != "Collected" {
+			visible[o.Slot] = true
+		}
+	}
+	filtered := slots[:0]
+	for _, s := range slots {
+		if visible[s.ID] {
+			filtered = append(filtered, s)
+		}
+	}
+	respond(w, 200, map[string]any{"upcoming": windows, "serviceDate": serviceDate(), "rolling": calendar.rolling, "slots": filtered, "orders": orders, "events": events, "user": user})
 }

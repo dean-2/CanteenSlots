@@ -124,6 +124,12 @@ func (f *fair) action(ctx context.Context, w http.ResponseWriter, r *http.Reques
 			row["remaining"] = number(c.Amount - cap + left)
 			detail = fmt.Sprintf("%d → %d bowls", cap, c.Amount)
 		case "delay":
+			start := time.Unix(integer(row, "startsAt"), 0).In(ist)
+			limit := min(180, 20*60-start.Hour()*60-start.Minute())
+			if calendar.rolling && c.Amount > int64(limit) {
+				fail(w, 400, "Pickup cannot be delayed past 8 PM IST.")
+				return
+			}
 			if c.Amount < 0 || c.Amount > 180 {
 				fail(w, 400, "Use 0–180 minutes")
 				return

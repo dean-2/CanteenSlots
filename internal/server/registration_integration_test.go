@@ -140,6 +140,24 @@ func TestRegisteredStudent(t *testing.T) {
 		t.Fatal("other student saw booking")
 	}
 	api(t, f, "canteen", "POST", "action", change{ID: actionID(), Action: "ready", Student: me.User, Target: one}, 200)
+	// Both current tickets and earlier tickets without a name snapshot must resolve privately.
+	for _, legacy := range []bool{false, true} {
+		if legacy {
+			row, err := f.read(t.Context(), "BOOKING#"+me.User+"#"+one)
+			if err != nil {
+				t.Fatal(err)
+			}
+			delete(row, "pickupName")
+			if _, err := f.db.PutItem(t.Context(), &dynamodb.PutItemInput{TableName: &f.table, Item: row}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		result := api(t, f, "canteen", "POST", "pickup", map[string]string{"code": booked.Code}, 200)
+		var match struct{ Name, Item string }
+		if json.Unmarshal([]byte(result), &match) != nil || match.Name != in.FullName || match.Item != "Masala Noodles" || strings.Contains(result, booked.Code) || strings.Contains(result, in.Email) {
+			t.Fatal("pickup privacy or display name", legacy)
+		}
+	}
 	api(t, f, "canteen", "POST", "action", change{ID: actionID(), Action: "collect", Student: me.User, Target: one, Revision: 1, Code: booked.Code}, 200)
 	board := api(t, f, "canteen", "GET", "board", nil, 200)
 	own := call(false, student, "board", nil, 200).Body.String()

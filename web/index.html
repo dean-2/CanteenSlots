@@ -879,6 +879,11 @@
       border-top: 1px solid var(--edge);
       padding-top: 20px;
     }
+    .desk { margin-bottom: 20px; }
+    .desk .row { flex-wrap: wrap; gap: 12px; }
+    .desk input { flex: 1 1 12rem; min-width: 0; text-transform: uppercase; }
+    .desk [role="status"]:empty { display: none; }
+    .desk [role="status"] { overflow-wrap: anywhere; }
     .field {
       gap: 6px;
     }

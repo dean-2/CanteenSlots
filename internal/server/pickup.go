@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"net/http"
 	"regexp"
 	"strings"
 
@@ -76,4 +77,66 @@ func codeCollision(err error) bool {
 		}
 	}
 	return aws.ToString(canceled.CancellationReasons[4].Code) == "ConditionalCheckFailed"
+}
+
+// Lookup never changes the order. Collection still rechecks code, revision
+// and state in the existing action handler.
+func (f *fair) lookupPickup(ctx context.Context, w http.ResponseWriter, r *http.Request) {
+	var in struct{ Code string }
+	if !parse(w, r, &in) {
+		return
+	}
+	code := strings.ToUpper(strings.TrimSpace(in.Code))
+	if !pickupFormat.MatchString(code) {
+		fail(w, 400, "Enter the 8-character pickup code.")
+		return
+	}
+	claim, err := f.read(ctx, "PICKUP#"+code)
+	if err != nil {
+		fail(w, 503, "Could not check pickup code.")
+		return
+	}
+	if claim == nil {
+		fail(w, 404, "No order matches that code.")
+		return
+	}
+	pk := value(claim, "bookingKey")
+	row, err := f.read(ctx, pk)
+	student, id := value(row, "owner"), value(row, "requestId")
+	if err != nil || !matchesCode(row, code) || roleFor(student) != "student" || pk != "BOOKING#"+student+"#"+id {
+		fail(w, 503, "Could not verify this order.")
+		return
+	}
+	switch value(row, "state") {
+	case "Collected":
+		fail(w, 409, "This order was already collected.")
+		return
+	case "Ready":
+	default:
+		fail(w, 409, "Still preparing. Mark the order ready first.")
+		return
+	}
+	name := value(row, "pickupName")
+	if name == "" && registeredID.MatchString(student) && f.accounts != nil {
+		// Tickets issued before name snapshots have only an opaque student ID.
+		pages := dynamodb.NewScanPaginator(f.accounts.db, &dynamodb.ScanInput{
+			TableName: &f.accounts.table, ConsistentRead: aws.Bool(true),
+			ProjectionExpression: aws.String("displayName"), FilterExpression: aws.String("#user = :student"),
+			ExpressionAttributeNames: map[string]string{"#user": "user"}, ExpressionAttributeValues: item{":student": str(student)},
+		})
+		for pages.HasMorePages() && name == "" {
+			page, err := pages.NextPage(ctx)
+			if err != nil {
+				fail(w, 503, "Could not check student name.")
+				return
+			}
+			if len(page.Items) > 0 {
+				name = value(page.Items[0], "displayName")
+			}
+		}
+	}
+	if name == "" {
+		name = student
+	}
+	respond(w, 200, map[string]any{"name": name, "item": bookedItem(row).ItemName, "student": student, "id": id, "revision": rev(row)})
 }

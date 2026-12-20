@@ -643,14 +643,17 @@ const price = (n) =>
 const picture = (svg) =>
   `<svg aria-hidden="true" viewBox="0 0 400 240">${svg}</svg>`;
 const scene = picture(winter());
-const day = () =>
-  data?.slots.length
-    ? fmt(data.slots[0].startsAt, {
-        weekday: "short",
-        day: "numeric",
-        month: "short",
-      }) + " · IST"
-    : "Campus winter fair";
+const day = (slot) => {
+  const date = data?.serviceDate;
+  const stamp = slot?.startsAt ?? (date
+    ? Date.UTC(+date.slice(0,4), +date.slice(4,6)-1, +date.slice(6)) / 1000
+    : data?.slots[0]?.startsAt);
+  return stamp ? fmt(stamp, {weekday: "short", day: "numeric", month: "short"}) + " · IST" : "Campus winter fair";
+};
+const upcoming = () => data.slots.filter(s => !data.upcoming || data.upcoming.includes(s.slotId));
+const hours = () => !data.rolling ? "" : upcoming().length
+  ? "Pickup hours · 10 AM–8 PM IST"
+  : "No more pickup windows today. Tomorrow’s pickups start at 10 AM IST.";
 const itemById = (id) => data.items.find((i) => i.itemId === id);
 const windowById = (id) => data.slots.find((s) => s.slotId === id);
 const active = () => data.orders.find((o) => o.State !== "Collected");
@@ -798,7 +801,7 @@ function studentView() {
       (past
         .map(
           (o) =>
-            `<article class="panel stack">${dishSummary(o, true)}<div class="row">${pill("Collected")}<p>${range(windowById(o.Slot))} · ${day()}</p></div></article>`,
+            `<article class="panel stack">${dishSummary(o, true)}<div class="row">${pill("Collected")}<p>${range(windowById(o.Slot))} · ${day(windowById(o.Slot))}</p></div></article>`,
         )
         .join("") || "<p>No collected orders yet.</p>") +
       "</div>"
@@ -818,8 +821,8 @@ function studentView() {
  <article class="panel stack ticket">
  <div>${pill(ready ? "Ready for pickup" : s.Delay ? "Delayed by " + s.Delay + " min" : "Preparing", !ready && s.Delay)}
  <h3>${ready ? "Your order is ready" : s.Delay ? "Return at " + time(s.startsAt + s.Delay * 60) : range(s)}</h3></div>
- <p>${ready ? "Show your code at Frostbite Kitchen." : day() + " · Frostbite Kitchen"}</p>
- ${s.Delay || ready ? `<p>Original window · ${range(s)} · ${day()}</p>` : ""}
+ <p>${ready ? "Show your code at Frostbite Kitchen." : day(s) + " · Frostbite Kitchen"}</p>
+ ${s.Delay || ready ? `<p>Original window · ${range(s)} · ${day(s)}</p>` : ""}
  <div class="rule">Show at pickup<strong class="code">${esc(current.Code)}</strong></div>
  ${enabled ? pill("Alerts on") : button("Enable pickup alerts", "alert")}
  <p>Tracking updates automatically while this page is open.</p></article>
@@ -829,8 +832,8 @@ function studentView() {
   if (selected) {
     return `<div class="pickup"><div>${dishSummary(selected)}
       ${button("← Change item", "back", "link")}</div><div>
-      ${title("Choose a pickup time")}
-      <div class="stack">${data.slots.map((s) => {
+      ${title("Choose a pickup time", "", hours())}
+      <div class="stack">${upcoming().map((s) => {
         const can = s.open && s.remaining > 0;
         const label = !s.open ? (s.Paused ? "Paused" : "Closed") :
           !s.remaining ? "Full" : s.remaining === 1 ? "1 spot left" : s.remaining + " spots left";
@@ -839,11 +842,11 @@ function studentView() {
           ${s.Delay ? "<p>Updated pickup · " + time(s.startsAt + s.Delay * 60) + "</p>" : ""}
           ${can ? button("Reserve this window", "book:" + s.slotId, "", range(s)) : ""}</article>`;
       }).join("")}</div>
-      ${data.slots.some((s) => s.open && s.remaining) ? "" : "<p>No windows available. Check back soon.</p>"}
+      ${!upcoming().length || upcoming().some((s) => s.open && s.remaining) ? "" : "<p>No windows available. Check back soon.</p>"}
       </div></div>`;
   }
   return (
-    title("Choose a dish", '<span class="sub">1 serving</span>') +
+    title("Choose a dish", '<span class="sub">1 serving</span>', hours()) +
     '<div class="grid menu">' +
     (data.items
       .map(
@@ -851,7 +854,7 @@ function studentView() {
  <div class="row"><h3>${esc(i.name)}</h3>${price(i.pricePaise)}</div>${description(i)}
  <div class="row meta"><span>${esc(i.dietaryLabel)}</span>
  <span class="${!i.available || i.remaining <= 2 ? "warn" : ""}">${!i.available ? "Sold out" : i.remaining == null ? "" : i.remaining + " left today"}</span></div>
- ${i.available ? button("Choose a time", "choose:" + i.itemId, "", i.name) : "<button disabled>Sold out</button>"}</div></article>`,
+ ${i.available && !upcoming().length ? "<button disabled>Closed today</button>" : i.available ? button("Choose a time", "choose:" + i.itemId, "", i.name) : "<button disabled>Sold out</button>"}</div></article>`,
       )
       .join("") || "<p>The menu hasn’t opened yet.</p>") +
     "</div>" +
@@ -859,7 +862,51 @@ function studentView() {
   );
 }
 
+let lookup;
+function pickupDesk() {
+  const match = lookup?.match;
+  return `<section class="panel stack desk">
+    <form id="lookup" class="stack">
+      <label for="code">Pickup code</label>
+      <div class="row"><input id="code" required autocomplete="off" autocapitalize="characters"
+        spellcheck="false" placeholder="Enter student’s code">
+      <button type="submit" ${lookup?.pending ? "disabled" : ""}>${lookup?.pending ? "Checking…" : "Find order"}</button></div>
+    </form>
+    <div role="status">${match ? `<div class="row"><div><h3>${esc(match.name)}</h3><p>1 × ${esc(match.item)}</p></div>
+      ${button("Confirm pickup", "collect:" + match.student + "." + match.id)}</div>` : esc(lookup?.error || "")}</div>
+  </section>`;
+}
+board.addEventListener("input", e => {
+  if (e.target.id === "code" && lookup) {
+    lookup = null;
+    draw();
+  }
+});
+async function findPickup() {
+  if (busy || board.inert || lookup?.pending) return;
+  message("");
+  const request = {code: $("#code").value.trim().toUpperCase(), pending: true};
+  lookup = request;
+  draw();
+  try {
+    request.match = await api("pickup", {code: request.code});
+  } catch (err) {
+    request.error = err.status ? err.message : "Could not check the code. Try again.";
+  }
+  if (lookup !== request || sessionChanged) return;
+  request.pending = false;
+  draw();
+  const field = $("#code");
+  if (field && (document.activeElement === document.body || document.activeElement === field)) {
+    field.focus({preventScroll: true});
+    if (request.error) field.select();
+  }
+}
 function staffView() {
+  if (lookup?.match && !data.orders.some(o => o.ID === lookup.match.id &&
+      o.Student === lookup.match.student && o.State === "Ready" && o.Revision === lookup.match.revision)) {
+    lookup = {error: "Order changed. Check the code again."};
+  }
   const operator = me.role === "canteen";
   const tabs = operator
     ? ["Orders", ...(data.dynamic ? ["Menu"] : []), "Controls", "Activity"]
@@ -884,8 +931,9 @@ function staffView() {
     nav +
     title(
       control ? "Pickup windows" : "Live orders",
-      `<span id="connection" class="pill">Auto-refresh</span>`,
+      `<span id="connection" class="pill">Auto-refresh</span>`, hours(),
     ) +
+    (dashboard ? pickupDesk() : "") +
     (dashboard ? '<div class="stack dashboard">' : '<div class="grid">') +
     data.slots
       .map((s, index) => {
@@ -901,13 +949,14 @@ function staffView() {
             <div class="row"><input id="${name}" aria-label="${label} · ${range(s)}" data-revision="${s.Revision}" type="number" min="${min}" max="${max}" value="${value}" required>
             ${button("Save", action + ":" + id, "soft", label + " · " + range(s))}</div></div>`;
         };
+        const delayLimit = data.rolling ? Math.min(180, 1200 - Number(id.slice(-4,-2))*60 - Number(id.slice(-2))) : 180;
         const controls = `
           ${button(s.Paused ? "Resume bookings" : "Pause bookings", (s.Paused ? "resume:" : "pause:") + id, s.Paused ? "" : "amber", range(s))}
           ${field("Capacity (servings)", "capacity", s.Capacity, used, 999)}
-          ${field("Delay (minutes)", "delay", s.Delay, 0, 180)}
+          ${field("Delay (minutes)", "delay", s.Delay, 0, delayLimit)}
           <p>Pickup estimate · ${time(s.startsAt + s.Delay * 60)} IST</p>
           <small>Confirmed bookings stay valid.</small>`;
-        const summary = `<div class="row"><h3>${range(s)}</h3>${pill(s.Paused ? "Paused" : !s.open ? "Closed" : s.remaining ? s.remaining + " left" : "Full", s.Paused || !s.remaining)}</div>
+        const summary = `<div class="row"><h3>${data.serviceDate && id.slice(0,8) !== data.serviceDate ? day(s) + " · " : ""}${range(s)}</h3>${pill(s.Paused ? "Paused" : !s.open ? "Closed" : s.remaining ? s.remaining + " left" : "Full", s.Paused || !s.remaining)}</div>
           <p>${used} of ${s.Capacity} booked · ${orders.length - readyCount} preparing · ${readyCount} ready</p>
           <p>${s.Delay ? s.Delay + " min delay" : "On time"}</p>`;
         if (control) return `<section class="panel stack">${summary}${controls}</section>`;
@@ -917,7 +966,7 @@ function staffView() {
              key = o.Student + "." + o.ID,
              context = cap(o.Student) + " · " + range(s);
            return `<article class="stack order${ready ? " ready" : ""}"><div class="row"><b>${esc(cap(o.Student))}</b>${pill(ready ? "Ready" : "Preparing", !ready)}</div>${orderInfo(o)}
- ${ready ? (operator || me.role === "pickup" ? `<label>Pickup code<input id="code${key}" aria-label="Pickup code · ${esc(context)}" required autocomplete="off" autocapitalize="characters" placeholder="Enter student’s code"></label>${button("Verify & collect", "collect:" + key, "", context)}` : "") : operator || me.role === "kitchen" ? button("Mark ready", "ready:" + key, "", context) : ""}
+ ${!ready && (operator || me.role === "kitchen") ? button("Mark ready", "ready:" + key, "", context) : ""}
  </article>`;
          })
          .join("") || "<p>No active orders in this window.</p>";
@@ -1071,6 +1120,7 @@ function menuSave(i, fields, file, control = $("#edit [type=submit]")) {
 }
 board.addEventListener("submit", (e) => {
   e.preventDefault();
+  if (e.target.id === "lookup") return findPickup();
   if (busy || !editor) return;
   const form = new FormData(e.target);
   const fields = {
@@ -1151,6 +1201,10 @@ async function send(path, payload, upload, control) {
         (path.startsWith("menu") && !out.itemId))
       throw Error("Missing confirmation");
     confirmed = true;
+    if (payload.Action === "collect") {
+      lookup = null;
+      if ($("#code")) $("#code").value = "";
+    }
     forget();
     if (isBook) selected = null;
     if (isBook || path.startsWith("menu")) window.scrollTo(0, 0);
@@ -1192,7 +1246,8 @@ async function send(path, payload, upload, control) {
         const saved = saveButton();
         if (saved && confirmed && saved.getClientRects().length) confirmPulse(saved);
         if (document.activeElement === document.body) {
-          if (saved && saved.getClientRects().length) saved.focus({preventScroll: true});
+          if (confirmed && payload.Action === "collect") $("#code")?.focus();
+          else if (saved && saved.getClientRects().length) saved.focus({preventScroll: true});
           else focusHeading();
         }
       }
@@ -1254,6 +1309,7 @@ document.addEventListener("click", async (e) => {
     }
     if (action === "tab") {
       closeEdit();
+      lookup = null;
       tab = target;
       return navigate();
     }
@@ -1310,9 +1366,11 @@ document.addEventListener("click", async (e) => {
     } else {
       payload.Student = order.Student;
       if (action === "collect") {
-        const input = document.getElementById("code" + target);
-        if (!input.reportValidity()) return;
-        payload.Code = input.value.trim();
+        const match = lookup?.match;
+        if (!match || match.id !== order.ID || match.student !== order.Student ||
+            match.revision !== order.Revision || lookup.code !== $("#code").value.trim().toUpperCase())
+          return message("Check the pickup code again.");
+        payload.Code = lookup.code;
       }
     }
     await send("action", payload, null, b);

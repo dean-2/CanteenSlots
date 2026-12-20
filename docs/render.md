@@ -17,14 +17,14 @@ Supply these as private environment values. Never put them in the Blueprint, Doc
 
 | Variable | Value |
 | --- | --- |
-| `CANTEEN_DATE` | Future service date in IST, eight digits YYYYMMDD. Bookings close when each window starts. |
+| `CANTEEN_DATE` | Stable storage suffix, eight digits YYYYMMDD. Keep the existing value across deploys. Pickup windows follow the current IST date automatically. |
 | `CANTEEN_CANTEEN_PASSWORD` | Unique operator password, 14–72 bytes with at least eight characters. Username is `canteen`. |
 | `CANTEEN_CATALOG_URL` | Direct catalog application URL with a URL-encoded password and `sslmode=verify-full`. |
 | `CANTEEN_DB_ID`, `CANTEEN_DB_SECRET` | Dedicated ExtendDB access key ID and secret. |
 | `CANTEEN_DB_CERT_B64`, `CANTEEN_DB_KEY_B64` | Matching ExtendDB PEM certificate and key encoded separately. Include 127.0.0.1 in the certificate SAN. |
 | `CANTEEN_PUSH_B64` | Encoded JSON array of private and public VAPID keys, in that order. |
 
-The launcher selects production mode without email and the `CanteenUnverifiedV2` table prefix. Use an independent project or catalog for a clean preview. Changing dates preserves accounts. Changing the catalog changes the entire dataset.
+The launcher selects production mode without email and the `CanteenUnverifiedV2` table prefix. Use an independent project or catalog for a clean preview. Changing the suffix selects a separate order and menu table and preserves accounts. Changing the catalog changes the entire dataset.
 
 ## Verification and limits
 

@@ -20,7 +20,12 @@ const noodles = "masala-noodles"
 
 var menuID = regexp.MustCompile("^[a-z0-9][a-z0-9-]{0,63}$")
 
-func serviceDate() string      { return windows[0][:8] }
+func serviceDate() string {
+	if calendar.rolling {
+		return calendar.date
+	}
+	return windows[0][:8]
+}
 func menuKey(id string) string { return "MENU#" + serviceDate() + "#" + id }
 
 type details struct {
@@ -79,17 +84,47 @@ func (s store) seedMenu(ctx context.Context) error {
 			counts[bookedItem(row).ItemID]++
 		}
 	}
+	// Carry forward the last configured menu, including archived items,
+	// with fresh daily stock. Conditional writes preserve existing edits.
+	latest := ""
+	for _, row := range rows {
+		date := value(row, "serviceDate")
+		if strings.HasPrefix(value(row, "pk"), "MENU#") && date < serviceDate() && date > latest {
+			latest = date
+		}
+	}
+	if latest != "" {
+		for _, row := range rows {
+			if !strings.HasPrefix(value(row, "pk"), "MENU#"+latest+"#") {
+				continue
+			}
+			id := value(row, "itemId")
+			row["pk"] = str(menuKey(id))
+			row["serviceDate"] = str(serviceDate())
+			row["accepted"] = number(counts[id])
+			if err := s.insertDish(ctx, row); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	for id, info := range map[string]details{
 		noodles:         {"Masala Noodles", "Hot noodles with masala and vegetables", "", 6000, "Veg"},
 		"steamed-momos": {"Steamed Momos", "Steamed vegetable dumplings", "", 8000, "Veg"},
 		"hot-chocolate": {"Hot Chocolate", "Warm milk and cocoa", "", 5000, "Veg"},
 	} {
 		d := dish{ID: id, Version: 1, details: info, inventory: &inventory{Limit: max(20, counts[id]), Accepted: counts[id], Manual: true, Revision: 1}}
-		_, err = s.db.PutItem(ctx, &dynamodb.PutItemInput{TableName: &s.table, Item: d.row(), ConditionExpression: aws.String("attribute_not_exists(pk)")})
-		var exists *types.ConditionalCheckFailedException
-		if err != nil && !errors.As(err, &exists) {
+		if err := s.insertDish(ctx, d.row()); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+func (s store) insertDish(ctx context.Context, row item) error {
+	_, err := s.db.PutItem(ctx, &dynamodb.PutItemInput{TableName: &s.table, Item: row, ConditionExpression: aws.String("attribute_not_exists(pk)")})
+	var exists *types.ConditionalCheckFailedException
+	if err != nil && !errors.As(err, &exists) {
+		return err
 	}
 	return nil
 }

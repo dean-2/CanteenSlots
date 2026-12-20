@@ -35,7 +35,13 @@ func Run() {
 	if _, err := time.Parse("20060102", date); err != nil {
 		log.Fatal(err)
 	}
-	windows = []string{date + "-1230", date + "-1245"}
+	// Keep existing table names stable, including the original Render date suffix.
+	calendar.rolling = os.Getenv("CANTEEN_DATE") == "" || os.Getenv("CANTEEN_REHEARSAL") == ""
+	if calendar.rolling {
+		calendar.date, windows = upcoming(time.Now())
+	} else {
+		windows = []string{date + "-1230", date + "-1245"}
+	}
 	db, err := configuredStore(context.Background())
 	if err != nil {
 		log.Fatal(err)

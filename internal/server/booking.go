@@ -10,6 +10,7 @@ import (
 	"mime"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -160,6 +161,9 @@ func (a app) reserveWithCodes(ctx context.Context, r request, nextCode func() st
 	}
 	if status, res := resolve(ctx); status != 0 {
 		return status, res
+	}
+	if calendar.rolling && !slices.Contains(windows, r.SlotID) {
+		return 409, result{r, "SLOT_CLOSED", ""}
 	}
 	row, err := a.repo.read(ctx, "SLOT#"+r.SlotID)
 	if err != nil {

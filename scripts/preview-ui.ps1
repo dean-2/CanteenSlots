@@ -3,7 +3,7 @@
 [CmdletBinding()]
 param(
     [string]$BackendRef = 'HEAD',
-    [string]$ServiceDate = ([DateTime]::UtcNow.AddHours(5.5).AddDays(2).ToString('yyyyMMdd'))
+    [string]$ServiceDate = ''
 )
 $ErrorActionPreference = 'Stop'
 $runId = [guid]::NewGuid().ToString('N')

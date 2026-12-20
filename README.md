@@ -14,23 +14,25 @@ From the repository root, start the database once. Skip this command if the proj
 docker compose up -d --no-recreate --wait db
 ```
 
-Start the app with `./scripts/preview-ui.sh` on Linux or `./scripts/preview-ui.ps1` in Windows PowerShell. Leave ports 8081 and 8091 free. Each launch creates a separate rehearsal for two days ahead in Indian Standard Time. The PowerShell script uses the committed files at HEAD.
+Start the app with `./scripts/preview-ui.sh` on Linux or `./scripts/preview-ui.ps1` in Windows PowerShell. Leave ports 8081 and 8091 free. Each launch creates a separate rehearsal using the current date and time in India. For an after-hours demo, pass a future YYYYMMDD date as the first Linux argument or use `-ServiceDate` on Windows to rehearse with two fixed windows. The PowerShell script uses the committed files at HEAD.
 
 | Portal | What to try |
 | --- | --- |
 | [Student](http://127.0.0.1:8081/) | Create a fictional student account or expand **Local demo** and sign in as Asha. Choose Masala Noodles and reserve the first window. |
-| [Staff](http://127.0.0.1:8091/) | Sign in as Canteen. Add a delay in **Controls**, mark the order ready in **Orders** and collect it using the student's code. |
+| [Staff](http://127.0.0.1:8091/) | Sign in as Canteen. Add a delay in **Controls**, mark the order ready in **Orders** and enter the student’s code in **Find order**. Check the name and dish, then press **Confirm pickup**. |
 
-To see the last spot fill, open the student portal as Dev in a separate browser profile. After Asha books the first window, Dev can still choose another time. Collection leaves the serving consumed. Prices are informational and there are no payments.
+Pickup runs daily from 10 AM to 8 PM IST. Students see up to five upcoming 15-minute windows. The last window closes to new bookings at 7:45 PM. Staff can still finish existing orders. The menu carries forward with fresh daily stock at midnight IST.
+
+To see the last spot fill, set the first window’s capacity to one in **Controls** and open the student portal as Dev in a separate browser profile. After Asha books the first window, Dev can still choose another time. Collection leaves the serving consumed. Prices are informational and there are no payments.
 
 <details>
 <summary>Keep the same rehearsal across restarts on Linux</summary>
 
-Run these commands instead of the preview script. Restart with `go run .` in the same shell. Keeping the rehearsal ID preserves student accounts. Keeping the date also preserves the menu and tickets. Windows close when their start time arrives.
+Run these commands instead of the preview script. Restart with `go run .` in the same shell. Keeping the rehearsal ID preserves student accounts. Leave the date setting unchanged to keep the menu and tickets. Windows close when their start time arrives.
 
 ```sh
 export CANTEEN_STORE=local EXTENDDB_ENDPOINT=http://127.0.0.1:18080
-export CANTEEN_DATE=$(TZ=Asia/Kolkata date -d '+2 days' +%Y%m%d)
+unset CANTEEN_DATE
 export CANTEEN_REHEARSAL=$(tr -d '-' </proc/sys/kernel/random/uuid)
 go run .
 ```
@@ -78,7 +80,7 @@ For standalone HTTPS, start the local database as described above, set the follo
 | `CANTEEN_TLS_CERT`, `CANTEEN_TLS_KEY` | Paths to a trusted certificate chain and private key for the portal host |
 | `CANTEEN_CANTEEN_PASSWORD` | Private password for the operator username `canteen`, 14–72 bytes with at least 8 characters |
 | `CANTEEN_NO_EMAIL` | Set to `1` for domain-free signup. Leave both Resend settings unset. |
-| `CANTEEN_DATE` | Service date in IST as `YYYYMMDD` |
+| `CANTEEN_DATE` | Stable table suffix (`YYYYMMDD`). An explicit date in a private rehearsal selects fixed test windows. |
 
 HTTPS listeners stay on loopback ports 8080 and 8090. Demo students and fallback passwords are disabled. With email disabled, students can register and sign in immediately. Addresses are self-reported. Password recovery is unavailable. Keep this setup for trusted testing with fictional data.
 

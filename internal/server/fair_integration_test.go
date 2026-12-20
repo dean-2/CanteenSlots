@@ -158,9 +158,22 @@ func TestFair(t *testing.T) {
 	codes = append(codes, second.Code)
 	collect := change{Action: "collect", Target: one, Student: "asha", Code: res.Code}
 	collect.ID = actionID()
+	lookup := map[string]string{"code": strings.ToLower(res.Code)}
+	check(call(student, a, "pickup", lookup), 403)
+	check(call(staff, nil, "pickup", lookup), 401)
+	safe(call(staff, op, "pickup", map[string]string{"code": "bad"}), 400)
+	safe(call(staff, op, "pickup", lookup), 409)
 	act(collect, 409)
 	act(change{ID: actionID(), Action: "ready", Target: one, Student: "asha"}, 200)
 	expectPush(t, pushes, "Masala Noodles is ready", res.Code)
+	var preview struct {
+		Name, Item, Student, ID string
+		Revision                int64
+	}
+	decode(safe(call(staff, op, "pickup", lookup), 200), &preview)
+	if preview.Name != "asha" || preview.Item != "Masala Noodles" || preview.Student != "asha" || preview.ID != one || preview.Revision != 1 {
+		t.Fatal("wrong pickup preview")
+	}
 	readBoard := func() (board struct {
 		Slots  []windowView
 		Orders []orderView
@@ -208,6 +221,7 @@ func TestFair(t *testing.T) {
 	}
 	safe(x.w, 200)
 	safe(y.w, 409)
+	safe(call(staff, op, "pickup", lookup), 409)
 	act(x.c, 200)
 	wrong.ID = x.c.ID
 	act(wrong, 409)

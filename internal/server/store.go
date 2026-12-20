@@ -115,13 +115,22 @@ func (s store) ensureTable(ctx context.Context) error {
 	return nil
 }
 func (s store) seed(ctx context.Context, secondCapacity int64) error {
+	if err := s.seedWindows(ctx, windows, secondCapacity); err != nil {
+		return err
+	}
+	return s.seedMenu(ctx)
+}
+func (s store) seedWindows(ctx context.Context, ids []string, secondCapacity int64) error {
 	name := aws.String(s.table)
-	for i, id := range windows {
+	for i, id := range ids {
 		start, err := time.ParseInLocation("20060102-1504", id, time.FixedZone("IST", 19800))
 		if err != nil {
 			return err
 		}
-		capacity := []int64{1, secondCapacity}[i]
+		capacity := secondCapacity
+		if !calendar.rolling && i == 0 {
+			capacity = 1
+		}
 		row := item{"pk": str("SLOT#" + id), "slotId": str(id), "open": &types.AttributeValueMemberBOOL{Value: true}, "startsAt": number(start.Unix()), "endsAt": number(start.Add(15 * time.Minute).Unix()), "capacity": number(capacity), "remaining": number(capacity)}
 		_, err = s.db.PutItem(ctx, &dynamodb.PutItemInput{TableName: name, Item: row, ConditionExpression: aws.String("attribute_not_exists(pk)")})
 		var spent *types.ConditionalCheckFailedException
@@ -129,7 +138,7 @@ func (s store) seed(ctx context.Context, secondCapacity int64) error {
 			return err
 		}
 	}
-	return s.seedMenu(ctx)
+	return nil
 }
 
 func (s store) read(ctx context.Context, pk string) (item, error) {
@@ -169,6 +178,9 @@ func (s store) commit(ctx context.Context, r request, code string, now int64) er
 	writes := []types.TransactWriteItem{{Update: decrement}, {Put: insert}}
 	if user := owner(ctx); user != "" {
 		insert.Item["owner"] = str(user)
+		if name, _ := ctx.Value(displayKey{}).(string); name != "" {
+			insert.Item["pickupName"] = str(name)
+		}
 		insert.Item["state"] = str("Reserved")
 		insert.Item["revision"] = number(0)
 		active := key(activeKey(ctx))
