@@ -2,8 +2,8 @@
 # Snapshot the committed backend so an in-progress CLI edit cannot change this build.
 [CmdletBinding()]
 param(
-    [string]$BackendRef = 'feature/backend-v2',
-    [string]$ServiceDate = '20261227'
+    [string]$BackendRef = 'HEAD',
+    [string]$ServiceDate = ([DateTime]::UtcNow.AddHours(5.5).AddDays(2).ToString('yyyyMMdd'))
 )
 $ErrorActionPreference = 'Stop'
 $runId = [guid]::NewGuid().ToString('N')

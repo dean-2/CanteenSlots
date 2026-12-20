@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# Probe the sibling backend using its own ExtendDB container and random port.
+# Probe the integrated backend using its own ExtendDB container and random port.
 set -euo pipefail
-cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../CanteenSlots-backend-v2"
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 grep -q CANTEEN_TEST_PORT booking_integration_test.go || exit 1
 engine=(docker)
 if ! docker info >/dev/null 2>&1; then engine=(sudo docker); fi
 image=$(docker compose config --images)
 [[ $image == extenddb/extenddb-dev@sha256:* ]] || exit 1
-container=$("${engine[@]}" run -d -p 127.0.0.1::18080 "$image")
+container=$("${engine[@]}" run --rm -d -p 127.0.0.1::18080 "$image")
 trap '"${engine[@]}" stop "$container" >/dev/null' EXIT
 export EXTENDDB_ENDPOINT=http://127.0.0.1:18080 CANTEEN_STORE=local
 CANTEEN_TEST_TABLE=CanteenTest_$(tr -d '-' </proc/sys/kernel/random/uuid)

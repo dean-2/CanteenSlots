@@ -2,9 +2,8 @@
 # Exercise the combined working files without touching either live preview.
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
-backend=../CanteenSlots-backend-v2
 build=$(mktemp -d)
-cp "$backend"/*.go "$backend"/go.{mod,sum} index.html app.js sw.js winter-fair.png "$build/"
+cp ./*.go go.{mod,sum} index.html app.js sw.js winter-fair.png "$build/"
 # Change only the private copy. Keep the application's loopback restriction.
 sed -i 's/:8081/:18281/g; s/:8091/:18291/g' "$build/main.go"
 (cd "$build" && go build -o review .)
