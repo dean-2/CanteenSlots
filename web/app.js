@@ -67,8 +67,8 @@ function reloadSession() {
 }
 async function api(path, input, method = "POST", uploadId) {
   if (sessionChanged) throw Error("Session changed");
-  const publicForm = path === "login" || path === "register";
-  const res = await fetch("/api/" + path, {
+  const publicForm = ["login", "register", "email-code", "reset-password"].includes(path);
+  const res = await fetch("./api/" + path, {
     signal: AbortSignal.timeout(12000),
     cache: "no-store",
     ...(input
@@ -95,6 +95,7 @@ async function api(path, input, method = "POST", uploadId) {
   if (!res.ok)
     throw Object.assign(Error(out?.error || out?.status || "Try again"), {
       status: res.status,
+      retryAfter: Number(res.headers.get("Retry-After")),
     });
   return out;
 }
@@ -134,9 +135,9 @@ function setupAuth() {
   $("#festival").hidden = true;
   const staff = me.staff;
   // Local student and staff listeners use paired ports ten apart.
-  if (location.port) {
-    const portal = new URL("/", location.origin);
-    portal.port = Number(location.port) + (staff ? -10 : 10);
+  if (me.sharedOrigin || location.port) {
+    const portal = new URL(me.sharedOrigin && !staff ? "/staff/" : "/", location.origin);
+    if (!me.sharedOrigin) portal.port = Number(location.port) + (staff ? -10 : 10);
     const link = document.createElement("a");
     link.href = portal.href;
     link.textContent = staff ? "Student sign in" : "Staff sign in";
@@ -177,34 +178,72 @@ function authView(view, moveFocus = true) {
   login.classList.toggle("success", view === "success");
   const heading = (title, copy) => `<div><h2 tabindex="-1">${title}</h2><p id="auth-note" role="status">${copy}</p></div>`;
   const submit = label => `<button class="primary" type="submit">${label}</button>`;
-  if (view === "success") {
+  const codeFields = () => authField("email", "College email", "you@college.edu", "email", "email") +
+    '<button type="button" class="link" data-send-code>Send email code</button>' +
+    authField("code", "Email code", "8 digits, valid for 10 minutes", "one-time-code");
+  const passwords = () => authField("password", "Password", "At least 8 characters", "new-password", "password") +
+    authField("confirmPassword", "Confirm password", "Re-enter your password", "new-password", "password");
+  if (view === "reset") {
+    login.innerHTML = heading("Reset password", "Send a code to your registered email, then enter a new password.") +
+      codeFields() + passwords() + submit("Reset password") +
+      '<button type="button" class="link" data-view="login">Back to sign in</button>';
+  } else if (view === "success") {
     login.innerHTML = `${picture(dishArt(0))}<b>STUDENT ACCOUNT</b>
       ${heading("Account created", "Sign in with your college email to reserve your first meal.")}
       <button type="button" class="primary" data-view="login">Continue to sign in</button>`;
   } else if (view === "register") {
     login.innerHTML = heading("Create account", "For students only. All fields are required.") +
       authField("fullName", "Full name", "Enter your full name", "name") +
-      authField("email", "College email", "you@college.edu", "email", "email") +
+      (me.emailCodes ? codeFields() : authField("email", "College email", "you@college.edu", "email", "email")) +
       authField("studentId", "Student ID or roll number", "Enter ID or roll number", "off") +
-      authField("password", "Password", "Create a password", "new-password", "password") +
-      authField("confirmPassword", "Confirm password", "Re-enter your password", "new-password", "password") +
+      passwords() +
       submit("Create account") +
       '<p class="switch">Already registered? <button type="button" class="link" data-view="login">Sign in</button></p>';
   } else {
     login.innerHTML = heading(me.staff ? "Staff sign in" : "Student sign in",
       me.staff ? "Use your canteen operator account." : "Reserve a serving and track your pickup.") +
-      authField("user", me.staff ? "Staff username" : register ? "College email or demo username" : "Student username",
-        me.staff ? "Enter staff username" : register ? "Enter email or username" : "Enter student username", "username") +
+      authField("user", me.staff ? "Staff username" : register ? (me.demo ? "College email or demo username" : "College email") : "Student username",
+        me.staff ? "Enter staff username" : register ? (me.demo ? "Enter email or username" : "Enter email") : "Enter student username", "username") +
       authField("password", "Password", "Enter your password", "current-password", "password") +
       submit(me.staff ? "Sign in as staff" : "Sign in") +
       (register ? '<p class="switch">New here? <button type="button" class="link" data-view="register">Create account</button></p>' : "") +
+      (me.emailCodes ? '<button type="button" class="link" data-view="reset">Forgot password?</button>' : "") +
       demoHints();
   }
   if (moveFocus) login.querySelector("h2").focus();
 }
-login.addEventListener("click", e => {
+function retryMessage(err) {
+  const seconds = err.retryAfter > 0 ? err.retryAfter : 60;
+  return `Too many attempts. Try again in ${seconds} ${seconds === 1 ? "second" : "seconds"}.`;
+}
+login.addEventListener("click", async e => {
   const control = e.target.closest("button");
   if (!control) return;
+  if (control.hasAttribute("data-send-code")) {
+    const email = login.elements.email;
+    if (!email.validity.valid) {
+      authErrors({}, "Enter a valid email address first.");
+      email.focus();
+      return;
+    }
+    const note = $("#auth-note");
+    note.classList.remove("warn");
+    note.textContent = "Sending code…";
+    login.inert = true;
+    try {
+      const ok = await api("email-code", {email: email.value.trim(), purpose: login.dataset.view});
+      if (ok !== true) throw Error();
+      login.elements.code.value = "";
+      control.textContent = "Send another code";
+      note.textContent = "Check your email. The latest code expires in 10 minutes.";
+    } catch (err) {
+      authErrors({}, err.status === 429 ? retryMessage(err) : "Couldn’t send the code. Check your address and try again later.");
+    } finally {
+      login.inert = false;
+      login.elements.code.focus();
+    }
+    return;
+  }
   if (control.dataset.view) return authView(control.dataset.view);
   if (!control.hasAttribute("aria-controls")) return;
   const field = control.previousElementSibling;
@@ -234,6 +273,7 @@ login.onsubmit = async (e) => {
   if (login.inert) return;
   if (login.dataset.view === "success") return;
   const register = login.dataset.view === "register";
+  const reset = login.dataset.view === "reset";
   if (register && (me.staff || !me.registration)) return;
   for (const field of login.querySelectorAll("[aria-invalid]")) {
     field.removeAttribute("aria-invalid");
@@ -246,14 +286,22 @@ login.onsubmit = async (e) => {
     INVALID_NAME: { fullName: "Enter your full name." },
     INVALID_EMAIL: { email: "Enter a complete college email address." },
     INVALID_STUDENT_ID: { studentId: "Enter a valid student ID or roll number." },
-    INVALID_PASSWORD: { password: "Use at least 8 characters and at most 72 UTF-8 bytes." },
+    INVALID_PASSWORD: { password: "Use at least 8 characters (excluding outer spaces) and at most 72 UTF-8 bytes." },
   };
   if (register) {
     for (const key of ["fullName", "studentId", "email"]) values[key] = values[key].trim();
     if (!values.fullName) Object.assign(errors, invalid.INVALID_NAME);
     if (!login.elements.email.validity.valid) Object.assign(errors, invalid.INVALID_EMAIL);
     if (!values.studentId) Object.assign(errors, invalid.INVALID_STUDENT_ID);
-    if ([...values.password].length < 8 || new TextEncoder().encode(values.password).length > 72)
+  }
+  if (register || reset) {
+    if (me.emailCodes) {
+      values.email = values.email.trim();
+      values.code = values.code.trim();
+      if (!login.elements.email.validity.valid) Object.assign(errors, invalid.INVALID_EMAIL);
+      if (!/^[0-9]{8}$/.test(values.code)) errors.code = "Enter the 8-digit code from your email.";
+    }
+    if ([...values.password.trim()].length < 8 || new TextEncoder().encode(values.password).length > 72)
       Object.assign(errors, invalid.INVALID_PASSWORD);
     if (!values.confirmPassword || values.password !== values.confirmPassword)
       errors.confirmPassword = "Passwords don’t match. Try again.";
@@ -265,18 +313,27 @@ login.onsubmit = async (e) => {
   }
   if (Object.keys(errors).length) return authErrors(errors);
   $("#auth-note").classList.remove("warn");
-  $("#auth-note").textContent = register ? "Creating account…" : "Signing in…";
+  $("#auth-note").textContent = reset ? "Resetting password…" : register ? "Creating account…" : "Signing in…";
   const restore = pendingLabel(login.querySelector("[type=submit]"), $("#auth-note").textContent);
   login.inert = true;
   try {
-    const result = await api(register ? "register" : "login", values);
+    const result = await api(reset ? "reset-password" : register ? "register" : "login", values);
     if (result !== true) throw Error("Unexpected response");
-    if (register) {
+    if (reset) {
+      authView("login", false);
+      $("#auth-note").textContent = "Password changed. Sign in with your new password.";
+      login.elements.user.value = values.email;
+    } else if (register) {
       authView("success", false);
       confirmPulse(login);
     } else location.reload();
   } catch (err) {
     login.inert = false;
+    if (err.status === 429) return authErrors({}, retryMessage(err));
+    if (err.message === "INVALID_CODE")
+      return authErrors({code: "Check the address and code, or request a new code."});
+    if (reset && err.message === "RETRY_CODE") return authErrors({}, "Reset unavailable. Try again with the same code before it expires.");
+    if (reset) return authErrors({}, "Reset unconfirmed. Try signing in or request a new code.");
     if (register && err.status === 400 && Object.hasOwn(invalid, err.message))
       return authErrors(invalid[err.message]);
     const summary = register && err.message === "ACCOUNT_EXISTS"
@@ -625,7 +682,7 @@ function photo(item) {
         ? riceArt()
         : '<path d="M72 119H328Q309 216 200 216T72 119" fill="#bc4028"/><ellipse cx="200" cy="116" rx="129" ry="36" fill="#fffbeb" stroke="#713323" stroke-width="5"/><path d="M161 90q-23-24 0-56M207 79q-23-24 0-56M250 90q-23-24 0-56" fill="none" stroke="#bb6b35" stroke-width="9" stroke-linecap="round"/>';
   const src = /^\/api\/images\/[A-Z2-7]{26}\.jpg$/.test(item.image)
-    ? item.image
+    ? "." + item.image
     : "";
   return `<div class="photo" style="background:${bg}">${picture(art)}${src ? `<img alt="" src="${src}">` : ""}</div>`;
 }

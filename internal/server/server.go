@@ -11,7 +11,17 @@ import (
 
 // Run starts the student and staff HTTP listeners.
 func Run() {
+	prod, err := productionConfig()
+	if err != nil {
+		log.Fatal(err)
+	}
 	table, addr, staff := "CanteenSlotsV2", "127.0.0.1:8080", "127.0.0.1:8090"
+	if prod != nil {
+		table = "CanteenVerifiedV2"
+		if prod.send == nil {
+			table = "CanteenUnverifiedV2"
+		}
+	}
 	if id := os.Getenv("CANTEEN_REHEARSAL"); id != "" {
 		if !regexp.MustCompile("^[a-f0-9]{32}$").MatchString(id) {
 			log.Fatal("invalid rehearsal id")
@@ -41,18 +51,33 @@ func Run() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	f := newFair(s)
-	if !managed() {
-		// The deployment prefix includes the rehearsal ID, never the service date.
-		accounts := store{db, table + "_Accounts"}
-		if err := accounts.ensureTable(ctx); err != nil {
-			log.Fatal("account storage unavailable")
-		}
-		f.accounts = &accounts
+	f := buildFair(s, prod)
+	// The deployment prefix includes the rehearsal ID, never the service date.
+	accounts := store{db, table + "_Accounts"}
+	if managed() {
+		_, err = accounts.read(ctx, "HEALTH")
+	} else {
+		err = accounts.ensureTable(ctx)
 	}
+	if err != nil {
+		log.Fatal("account storage unavailable")
+	}
+	f.accounts = &accounts
 	cancel()
+	if renderMode() {
+		address, err := renderPort()
+		if err != nil {
+			log.Fatal(err)
+		}
+		server := http.Server{Addr: address, Handler: f.portals(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 25 * time.Second, IdleTimeout: 60 * time.Second}
+		log.Fatal(server.ListenAndServe())
+	}
 	serve := func(address string, isStaff bool) {
 		server := http.Server{Addr: address, Handler: f.routes(isStaff), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 25 * time.Second, IdleTimeout: 60 * time.Second}
+		if prod != nil {
+			log.Printf("Canteen Slots at https://%s", address)
+			log.Fatal(server.ListenAndServeTLS(prod.cert, prod.key))
+		}
 		log.Printf("Canteen Slots at http://%s using %s", address, s.table)
 		log.Fatal(server.ListenAndServe())
 	}

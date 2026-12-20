@@ -71,6 +71,14 @@ async function check(browser) {
   assert.equal(await page.getAttribute("#auth-confirmPassword", "aria-describedby"),
     "auth-confirmPassword-error");
   await page.fill("#auth-confirmPassword", account.password);
+  await page.route("**/api/register", route => route.fulfill({
+    status: 429, headers: {"Retry-After": "17"}, json: {error: "RATE_LIMITED"}
+  }), {times: 1});
+  await page.click(submit);
+  await page.getByText("Too many attempts. Try again in 17 seconds.").waitFor();
+  assert.equal(await page.inputValue("#auth-email"), account.email);
+  await layout(page);
+  console.log("PASS throttled registration preserves the form and shows the retry time");
   await page.click(submit);
   await page.waitForSelector('#login[data-view="success"]');
   await layout(page);

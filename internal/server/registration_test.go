@@ -14,6 +14,7 @@ func TestRegistrationValidation(t *testing.T) {
 		{"name", "  ", "INVALID_NAME"}, {"name", "<test>", "INVALID_NAME"}, {"name", strings.Repeat("a", 101), "INVALID_NAME"},
 		{"email", "invalid", "INVALID_EMAIL"}, {"email", "a..b@example.invalid", "INVALID_EMAIL"}, {"email", "a@-example.invalid", "INVALID_EMAIL"},
 		{"roll", "a b", "INVALID_STUDENT_ID"}, {"roll", "../x", "INVALID_STUDENT_ID"}, {"roll", "", "INVALID_STUDENT_ID"},
+		{"password", strings.Repeat("a", 7), "INVALID_PASSWORD"}, {"password", strings.Repeat(" ", 20), "INVALID_PASSWORD"},
 		{"password", strings.Repeat("ñ", 7), "INVALID_PASSWORD"}, {"password", strings.Repeat("ñ", 37), "INVALID_PASSWORD"},
 	} {
 		in := sampleRegistration()

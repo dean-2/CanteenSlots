@@ -20,6 +20,7 @@ node --check web/app.js
 node --check web/sw.js
 node qa/notifications.cjs
 ./qa/registration.sh
+./qa/email.sh
 ./qa/recovery.sh
 ./scripts/restart-check.sh
 ```
@@ -45,3 +46,7 @@ Open http://127.0.0.1:8384/ in a regular Chrome tab on the phone. Create a ficti
 A successful push service response only establishes acceptance by the provider. Record phone delivery and tap behavior separately. If permission is declined, keep the tracking page open to see updates.
 
 For a second check, leave the delay notification untouched and keep the student tab closed. Mark that same booking ready. Verify that Ready replaces the earlier estimate. Reopen tracking, collect the order and check history. A push already in transit can arrive after sign-out.
+
+## HTTPS account checks
+
+Run `./qa/email.sh --no-email` to test domain-free signup, rejection of demo credentials and disabled recovery. Run `./qa/email.sh` for the optional code flow with OpenSSL and the Linux browser prerequisites. It uses ports 18581 and 18591, a temporary certificate, independent local tables and a synthetic inbox in a private build. It waits through the full one-minute cooldown. No Resend credentials or live delivery are needed. The temporary directory is removed on exit. The isolated test tables remain in the local database.

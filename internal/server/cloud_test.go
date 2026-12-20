@@ -15,14 +15,14 @@ func TestCloudOptIn(t *testing.T) {
 		t.Setenv(k, "")
 	}
 	t.Setenv("AWS_REGION", "ap-south-1")
-	t.Setenv("CANTEEN_ASHA_PASSWORD", "")
+	t.Setenv("CANTEEN_CANTEEN_PASSWORD", "")
 	if _, err := configuredStore(t.Context()); err == nil {
 		t.Fatal("accepted demo passwords")
 	}
 	for user := range roles {
 		t.Setenv("CANTEEN_"+strings.ToUpper(user)+"_PASSWORD", "local-test-only-"+user)
 	}
-	for _, bad := range []string{"", "too-short", strings.Repeat("x", 73), "local-test-only-asha"} {
+	for _, bad := range []string{"", "short", strings.Repeat("x", 73), "canteen-snow26"} {
 		t.Setenv("CANTEEN_CANTEEN_PASSWORD", bad)
 		if _, err := configuredStore(t.Context()); err == nil {
 			t.Fatal("accepted invalid operator password")

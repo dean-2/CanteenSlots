@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
@@ -17,23 +16,19 @@ func configuredStore(ctx context.Context) (*dynamodb.Client, error) {
 	switch os.Getenv("CANTEEN_STORE") {
 	case "", "local":
 		return newStore()
+	case "render":
+		return renderStore()
 	case "aws":
 	default:
-		return nil, errors.New("CANTEEN_STORE must be local or aws")
+		return nil, errors.New("CANTEEN_STORE must be local, render or aws")
 	}
 	for _, k := range []string{"EXTENDDB_ENDPOINT", "AWS_ENDPOINT_URL", "AWS_ENDPOINT_URL_DYNAMODB", "CANTEEN_REHEARSAL"} {
 		if os.Getenv(k) != "" {
 			return nil, errors.New("unset " + k + " for managed DynamoDB")
 		}
 	}
-	seen := map[string]bool{}
-	for name := range roles {
-		k := "CANTEEN_" + strings.ToUpper(name) + "_PASSWORD"
-		p := os.Getenv(k)
-		if len(p) < 14 || len(p) > 72 || seen[p] {
-			return nil, errors.New("set unique 14–72 byte passwords for all three accounts, including " + k)
-		}
-		seen[p] = true
+	if !operatorConfigured() {
+		return nil, errors.New("set a private operator password")
 	}
 	region := os.Getenv("AWS_REGION")
 	if region == "" {

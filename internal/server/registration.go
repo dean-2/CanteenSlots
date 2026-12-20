@@ -61,6 +61,10 @@ func asciiOnly(s string) bool {
 	return true
 }
 
+func validPassword(p string) bool {
+	return len(p) <= 72 && utf8.RuneCountInString(strings.TrimSpace(p)) >= 8 && !strings.ContainsRune(p, utf8.RuneError)
+}
+
 func (in *registration) validate() string {
 	in.FullName = strings.TrimSpace(in.FullName)
 	in.Email = normalizedEmail(in.Email)
@@ -72,7 +76,7 @@ func (in *registration) validate() string {
 		return "INVALID_EMAIL"
 	case !rollNumber.MatchString(in.StudentID):
 		return "INVALID_STUDENT_ID"
-	case len(in.Password) > 72 || utf8.RuneCountInString(in.Password) < 8 || strings.ContainsRune(in.Password, utf8.RuneError):
+	case !validPassword(in.Password):
 		return "INVALID_PASSWORD"
 	}
 	in.StudentID = strings.ToUpper(in.StudentID)
@@ -84,7 +88,10 @@ func indexKey(kind, normalized string) string {
 }
 
 func (f *fair) register(w http.ResponseWriter, r *http.Request) {
-	var in registration
+	var in struct {
+		registration
+		Code string `json:"code"`
+	}
 	if !parse(w, r, &in) {
 		return
 	}
@@ -92,8 +99,20 @@ func (f *fair) register(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, code)
 		return
 	}
+	var proof challenge
+	if f.codes.send != nil {
+		var ok bool
+		proof, ok = f.codes.claim(in.Email, "register", in.Code)
+		if !ok {
+			fail(w, 400, "INVALID_CODE")
+			return
+		}
+	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(in.Password), bcrypt.DefaultCost)
 	if err != nil {
+		if f.codes.send != nil {
+			f.codes.release(in.Email, proof)
+		}
 		fail(w, 503, "UNAVAILABLE")
 		return
 	}
@@ -112,7 +131,11 @@ func (f *fair) register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var canceled *types.TransactionCanceledException
-	if errors.As(err, &canceled) && len(canceled.CancellationReasons) == 3 {
+	// A confirmed cancellation writes nothing. Ambiguous failures keep the code spent.
+	if errors.As(err, &canceled) && f.codes.send != nil {
+		f.codes.release(in.Email, proof)
+	}
+	if canceled != nil && len(canceled.CancellationReasons) == 3 {
 		for _, reason := range canceled.CancellationReasons[:2] {
 			if aws.ToString(reason.Code) == "ConditionalCheckFailed" {
 				fail(w, 409, "ACCOUNT_EXISTS")
@@ -145,7 +168,7 @@ func (f *fair) authenticate(ctx context.Context, staff bool, user, password stri
 		return session{}, err
 	}
 	if row == nil {
-		bcrypt.CompareHashAndPassword(f.passwords["asha"], []byte(password))
+		bcrypt.CompareHashAndPassword(f.passwords["canteen"], []byte(password))
 		return session{}, nil
 	}
 	id := value(row, "user")

@@ -1,0 +1,25 @@
+services:
+  - type: web
+    name: canteen-slots
+    runtime: docker
+    plan: free
+    region: singapore
+    autoDeployTrigger: "off"
+    healthCheckPath: /healthz
+    envVars:
+      - key: CANTEEN_DATE
+        sync: false
+      - key: CANTEEN_CANTEEN_PASSWORD
+        sync: false
+      - key: CANTEEN_CATALOG_URL
+        sync: false
+      - key: CANTEEN_DB_ID
+        sync: false
+      - key: CANTEEN_DB_SECRET
+        sync: false
+      - key: CANTEEN_DB_CERT_B64
+        sync: false
+      - key: CANTEEN_DB_KEY_B64
+        sync: false
+      - key: CANTEEN_PUSH_B64
+        sync: false

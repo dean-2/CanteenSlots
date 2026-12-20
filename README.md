@@ -6,7 +6,7 @@ Students reserve a hot meal at a campus winter fair and wait indoors until picku
 
 ## Run locally
 
-Use Go 1.27.1, Docker with Compose v2 and a recent browser. The Go binary embeds both portals. The AWS SDK for Go v2 connects to a local AWS ExtendDB container. No cloud account or frontend build is required.
+Use Go 1.27.1, Docker with Compose v2 and a recent browser. The Go binary embeds both portals. The AWS SDK for Go v2 uses the DynamoDB API through a local [ExtendDB](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ExtendDB.html) container. No cloud account or frontend build is required.
 
 From the repository root, start the database once. Skip this command if the project's database is already running on port 18080.
 
@@ -39,7 +39,7 @@ go run .
 
 ## How reservations work
 
-One DynamoDB transaction claims a time slot, consumes a serving, records the order and price, enforces one active order per student at the stall, and reserves a unique pickup code. If any condition fails, none of those changes apply.
+One DynamoDB API transaction claims a time slot, consumes a serving, records the order and price, enforces one active order per student at the stall, and reserves a unique pickup code. If any condition fails, none of those changes apply.
 
 The browser keeps the original request ID until it receives confirmation. Retrying a lost response recovers the same ticket. The server uses the authenticated account and rejects stale writes after another tab switches accounts. The ticket updates while open, with optional Web Push for delays and readiness.
 
@@ -54,8 +54,44 @@ The browser keeps the original request ID until it receives confirmation. Retryi
 | [qa/](qa/) | Browser and service worker tests |
 | [docs/](docs/) | [Testing instructions](docs/testing.md) and [dependency notices](docs/THIRD_PARTY_NOTICES.txt) |
 
-## Demo boundaries
+## Render preview
 
-Use fictional data and keep the database and portals on loopback. Local registration checks unique emails and roll numbers, but does not verify enrollment. Passwords are hashed with bcrypt. There is no password reset or login throttling. Sessions and push bindings expire on server restart. Keep the private Web Push configuration outside Git.
+The optional [Render setup](docs/render.md) serves students at `/` and staff at `/staff/` on one HTTPS address. The Go server uses the same AWS SDK through ExtendDB with PostgreSQL storage. This preview disables demo logins, email verification and password recovery.
+
+## Security and limitations
+
+The default rehearsal uses fictional accounts, loopback HTTP and no email. Demo credentials are public. Keep both portals and the database private. Email verification and password recovery are available in the separate HTTPS configuration below. Verifying an inbox does not prove college enrollment.
+
+Student passwords require at least 8 characters excluding outer whitespace and fit within bcrypt’s 72-byte limit. Passwords are hashed with bcrypt. Student sessions last up to eight hours and staff sessions up to one hour. Restarting clears sessions, push bindings, pending codes and rate limits. Keep Web Push configuration and all secrets outside Git.
+
+Student sign-in, staff sign-in and registration each allow 10 requests per rolling minute per process. Code requests and resets share another 10. Successful attempts count. Everyone using the same action shares its limit. Run a single instance only. Before public access, plan shared abuse controls, durable mail quotas and a trusted network boundary for staff.
+
+### HTTPS with or without email
+
+For standalone HTTPS, start the local database as described above, set the following environment variables and run `go run .` from the repository root. Keep secrets in a secret manager or inject them at runtime. Do not use the rehearsal scripts for this mode.
+
+| Setting | Required value |
+| --- | --- |
+| `CANTEEN_STORE` | `local` |
+| `EXTENDDB_ENDPOINT` | `http://127.0.0.1:18080` |
+| `CANTEEN_PRODUCTION` | `1`, with `CANTEEN_REHEARSAL` unset |
+| `CANTEEN_TLS_CERT`, `CANTEEN_TLS_KEY` | Paths to a trusted certificate chain and private key for the portal host |
+| `CANTEEN_CANTEEN_PASSWORD` | Private password for the operator username `canteen`, 14–72 bytes with at least 8 characters |
+| `CANTEEN_NO_EMAIL` | Set to `1` for domain-free signup. Leave both Resend settings unset. |
+| `CANTEEN_DATE` | Service date in IST as `YYYYMMDD` |
+
+HTTPS listeners stay on loopback ports 8080 and 8090. Demo students and fallback passwords are disabled. With email disabled, students can register and sign in immediately. Addresses are self-reported. Password recovery is unavailable. Keep this setup for trusted testing with fictional data.
+
+The server uses separate account and event tables with suffixes `_Accounts` and `_YYYYMMDD`. The prefix is `CanteenUnverifiedV2` without email and `CanteenVerifiedV2` with email. Switching modes does not migrate accounts, tickets or inventory. To use managed DynamoDB instead, set `CANTEEN_STORE=aws` and `AWS_REGION`, configure AWS credentials, and unset `EXTENDDB_ENDPOINT`, `AWS_ENDPOINT_URL` and `AWS_ENDPOINT_URL_DYNAMODB`. Both selected tables must already exist.
+
+#### Optional email verification and recovery
+
+To enable email, unset `CANTEEN_NO_EMAIL` and supply both `RESEND_API_KEY` and `CANTEEN_MAIL_FROM` (a plain address on a [verified Resend domain](https://resend.com/docs/dashboard/domains/introduction)). Missing or conflicting settings stop HTTPS startup.
+
+Students request an eight-digit code during signup or via **Forgot password?**. Only the latest code works for its intended action. It expires after ten minutes or five failed attempts. A confirmed signup conflict lets you correct the roll number and retry with the same valid code. Request a fresh code after an uncertain account write. Successful reset revokes the student's sessions and push subscriptions on this server. Sign in again and re-enable alerts. Staff credentials are managed outside the portal.
+
+The server allows one send attempt per address per minute and 20 attempts per rolling 24 hours per process, including provider failures. It never automatically retries mail. A single caller can exhaust this shared budget. Restrict access before enabling email. The daily cap resets on restart, so monitor provider usage separately.
+
+## Acknowledgements
 
 OpenAI Codex assisted with planning, design, implementation, testing and documentation. CodeRabbit CLI assisted with code review.

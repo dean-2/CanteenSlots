@@ -1,0 +1,53 @@
+package server
+
+import (
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"net/http"
+	"os"
+	"strconv"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
+)
+
+func renderMode() bool { return os.Getenv("CANTEEN_STORE") == "render" }
+
+// Render terminates public TLS. Only the in-container adapter gets these credentials.
+func renderStore() (*dynamodb.Client, error) {
+	id, secret := os.Getenv("CANTEEN_DB_ID"), os.Getenv("CANTEEN_DB_SECRET")
+	cert, err := os.ReadFile(os.Getenv("CANTEEN_DB_CERT"))
+	pool := x509.NewCertPool()
+	if err != nil || !pool.AppendCertsFromPEM(cert) || id == "" || secret == "" {
+		return nil, errors.New("missing adapter credentials or invalid certificate")
+	}
+	cfg := aws.Config{
+		Region:       "us-east-1",
+		Credentials:  credentials.NewStaticCredentialsProvider(id, secret, ""),
+		BaseEndpoint: aws.String("https://127.0.0.1:25438"),
+		HTTPClient: &http.Client{Timeout: 10 * time.Second,
+			Transport:     &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}},
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+		RetryMaxAttempts: 1,
+	}
+	return dynamodb.NewFromConfig(cfg), nil
+}
+
+func renderPort() (string, error) {
+	port, err := strconv.ParseUint(os.Getenv("PORT"), 10, 16)
+	if err != nil || port < 1024 || port == 25438 {
+		return "", errors.New("invalid Render PORT")
+	}
+	return "0.0.0.0:" + strconv.Itoa(int(port)), nil
+}
+
+func (f *fair) portals() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	mux.Handle("/staff/", http.StripPrefix("/staff", f.routes(true)))
+	mux.Handle("/", f.routes(false))
+	return mux
+}

@@ -1,0 +1,16 @@
+**
+!go.mod
+!go.sum
+!main.go
+!internal/
+!internal/server/
+!internal/server/*.go
+internal/server/*_test.go
+!web/
+!web/assets.go
+!web/index.html
+!web/app.js
+!web/sw.js
+!web/winter-fair.png
+!deploy/
+!deploy/start.sh

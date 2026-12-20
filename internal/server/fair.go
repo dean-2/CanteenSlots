@@ -35,7 +35,12 @@ type session struct {
 	until       time.Time
 }
 type fair struct {
-	accounts *store
+	production                       bool
+	credentials                      sync.RWMutex
+	codes                            mailboxCodes
+	recovery                         authLimit
+	studentLogin, staffLogin, signup authLimit
+	accounts                         *store
 	store
 	mu        sync.Mutex
 	sessions  map[string]session
@@ -45,11 +50,19 @@ type fair struct {
 
 var roles = map[string]string{"asha": "student", "dev": "student", "canteen": "canteen"}
 
-func newFair(s store) *fair {
+func newFair(s store) *fair { return buildFair(s, nil) }
+func buildFair(s store, prod *deployment) *fair {
 	f := &fair{store: s, sessions: map[string]session{}, passwords: map[string][]byte{}, push: newAlerts()}
+	if prod != nil {
+		f.production = true
+		f.codes.send = prod.send
+	}
 	for name := range roles {
+		if prod != nil && name != "canteen" {
+			continue
+		}
 		pass := os.Getenv("CANTEEN_" + strings.ToUpper(name) + "_PASSWORD")
-		if pass == "" {
+		if pass == "" && prod == nil {
 			pass = name + "-snow26"
 		}
 		hash, err := bcrypt.GenerateFromPassword([]byte(pass), bcrypt.DefaultCost)
@@ -72,8 +85,13 @@ func parse(w http.ResponseWriter, r *http.Request, v any) bool {
 }
 
 func (f *fair) routes(staff bool) http.Handler {
+	shared := renderMode()
+	scope := "/"
 	cookie := "student_" + f.table
 	if staff {
+		if shared {
+			scope = "/staff/"
+		}
 		cookie = "staff_" + f.table
 	}
 	a := app{f.store, time.Now}
@@ -123,27 +141,54 @@ func (f *fair) routes(staff bool) http.Handler {
 		user := ss.user
 		switch path {
 		case "GET /api/session":
-			info := map[string]any{"user": user, "role": roleFor(user), "staff": staff, "publicKey": f.push.public, "event": f.table, "demo": !managed()}
+			info := map[string]any{"user": user, "role": roleFor(user), "staff": staff, "sharedOrigin": shared, "publicKey": f.push.public, "event": f.table, "demo": !f.production && !managed()}
 			if !staff && f.accounts != nil {
 				info["registration"] = true
+				info["emailCodes"] = f.codes.send != nil
 			}
 			if ss.displayName != "" {
 				info["displayName"] = ss.displayName
 			}
 			respond(w, 200, info)
 			return
+		case "POST /api/email-code", "POST /api/reset-password":
+			if staff || f.accounts == nil || f.codes.send == nil {
+				fail(w, 403, "Access denied")
+				return
+			}
+			if !f.recovery.allow(w) {
+				return
+			}
+			if path == "POST /api/email-code" {
+				f.codes.issue(w, r)
+			} else {
+				f.resetPassword(w, r)
+			}
+			return
 		case "POST /api/register":
 			if staff || f.accounts == nil {
 				fail(w, 403, "Access denied")
 				return
 			}
+			if !f.signup.allow(w) {
+				return
+			}
 			f.register(w, r)
 			return
 		case "POST /api/login":
+			limit := &f.studentLogin
+			if staff {
+				limit = &f.staffLogin
+			}
+			if !limit.allow(w) {
+				return
+			}
 			var in struct{ User, Password string }
 			if !parse(w, r, &in) {
 				return
 			}
+			f.credentials.RLock()
+			defer f.credentials.RUnlock()
 			signed, err := f.authenticate(r.Context(), staff, in.User, in.Password)
 			if err != nil {
 				fail(w, 503, "UNAVAILABLE")
@@ -153,14 +198,25 @@ func (f *fair) routes(staff bool) http.Handler {
 				fail(w, 401, "Check your account and password")
 				return
 			}
+			lifetime := 8 * time.Hour
+			if staff {
+				lifetime = time.Hour
+			}
 			fresh := rand.Text()
 			f.mu.Lock()
 			delete(f.sessions, token)
-			signed.until = time.Now().Add(8 * time.Hour)
+			now := time.Now()
+			for id, old := range f.sessions {
+				if !old.until.After(now) {
+					delete(f.sessions, id)
+					f.push.remove(id)
+				}
+			}
+			signed.until = now.Add(lifetime)
 			f.sessions[fresh] = signed
 			f.mu.Unlock()
 			f.push.remove(token)
-			http.SetCookie(w, &http.Cookie{Name: cookie, Value: fresh, HttpOnly: true, SameSite: http.SameSiteStrictMode, Path: "/", MaxAge: 28800})
+			http.SetCookie(w, &http.Cookie{Name: cookie, Value: fresh, HttpOnly: true, SameSite: http.SameSiteStrictMode, Path: scope, MaxAge: int(lifetime.Seconds()), Secure: shared || r.TLS != nil})
 			respond(w, 200, true)
 			return
 		}
@@ -177,7 +233,7 @@ func (f *fair) routes(staff bool) http.Handler {
 			delete(f.sessions, token)
 			f.mu.Unlock()
 			f.push.remove(token)
-			http.SetCookie(w, &http.Cookie{Name: cookie, Path: "/", MaxAge: -1, HttpOnly: true})
+			http.SetCookie(w, &http.Cookie{Name: cookie, Path: scope, MaxAge: -1, HttpOnly: true, Secure: shared || r.TLS != nil, SameSite: http.SameSiteStrictMode})
 			respond(w, 200, true)
 			return
 		}
