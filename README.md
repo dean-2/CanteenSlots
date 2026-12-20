@@ -23,6 +23,10 @@ Start the app with `./scripts/preview-ui.sh` on Linux or `./scripts/preview-ui.p
 
 Pickup runs daily from 10 AM to 8 PM IST. Students see up to five upcoming 15-minute windows. The last window closes to new bookings at 7:45 PM. Staff can still finish existing orders. The menu carries forward with fresh daily stock at midnight IST.
 
+Reserving immediately uses one serving and one spot. Students cannot self-cancel. Older tickets remain collectible. After the end of a pickup window plus its delay, staff can confirm **Mark missed** in Orders. This permanently closes the ticket, records the decision and lets the student reserve again. The serving and spot stay used. A code is still required to mark an order collected.
+
+Saving menu changes checks the service date and item revision. Review changes to stock or the day before saving a retained draft. The editor accepts JPEG, PNG and WebP photos up to 4 MB, 8 megapixels and 4,096 pixels on each side.
+
 To see the last spot fill, set the first window’s capacity to one in **Controls** and open the student portal as Dev in a separate browser profile. After Asha books the first window, Dev can still choose another time. Collection leaves the serving consumed. Prices are informational and there are no payments.
 
 <details>
@@ -42,6 +46,10 @@ go run .
 ## How reservations work
 
 One DynamoDB API transaction claims a time slot, consumes a serving, records the order and price, enforces one active order per student at the stall, and reserves a unique pickup code. If any condition fails, none of those changes apply.
+
+The dashboard shares a read cache within the single server process. It refreshes affected records after writes and reconciles with storage every five minutes on demand, including after a service date change. Staff activity and student history show 25 entries per page. Older pages start after the last entry already shown, so newer bookings and events do not shift the page boundary. Active orders remain visible independently of the history page. Cold reads and reconciliation still scale with retained history. Keep a single writer and release the UI and server together.
+
+When another operator changes a dish, review the latest menu before saving again. Untouched fields refresh automatically. If both operators changed the same field, choose which value to keep. Check the photo, dietary label and availability before confirming. Staff can adjust a delay until the pickup window ends, including any existing delay.
 
 The browser keeps the original request ID until it receives confirmation. Retrying a lost response recovers the same ticket. The server uses the authenticated account and rejects stale writes after another tab switches accounts. The ticket updates while open, with optional Web Push for delays and readiness.
 

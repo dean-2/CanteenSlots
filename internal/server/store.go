@@ -207,5 +207,6 @@ func (s store) commit(ctx context.Context, r request, code string, now int64) er
 	_, err := s.db.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{
 		TransactItems: writes,
 	})
+	changed(ctx, bookingKey(ctx, r.RequestID), "SLOT#"+r.SlotID, menuKey(r.ItemID))
 	return err
 }

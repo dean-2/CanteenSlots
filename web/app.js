@@ -3,6 +3,8 @@ const $ = (q) => document.querySelector(q),
   login = $("#login"),
   nav = $("nav"),
   notice = $("#status");
+const historyCursors = [];
+let historyPage = 0, selectionNotice = false;
 let me,
   data,
   busy = false,
@@ -32,13 +34,14 @@ const pill = (text, warm = false) =>
   `<span class="pill ${warm ? "warm" : ""}">${text}</span>`;
 function message(text, retry, confirmation = false) {
   if (sessionChanged || (retrying && !retry)) return;
+  selectionNotice = false;
   notice.toggleAttribute("data-confirmed", confirmation);
   notice.textContent = text;
   if (retry) {
     const b = document.createElement("button");
     b.textContent = "Retry";
     b.onclick = retry;
-    notice.append(b);
+    notice.append(" ", b);
   }
 }
 function pendingLabel(control, text) {
@@ -82,7 +85,11 @@ async function api(path, input, method = "POST", uploadId) {
           },
           body: uploadId ? input : JSON.stringify(input),
         }
-      : {}),
+      : ["board", "menu"].includes(path) ? {headers: {
+          "X-Canteen-Page": String(historyPage),
+          ...(path === "board" && historyCursors[historyPage]
+            ? {"X-Canteen-After": historyCursors[historyPage]} : {}),
+        }} : {}),
   });
   if (path === "menu" && res.status === 403 && !input) return null;
   const out = await res.json().catch(() => null);
@@ -102,6 +109,7 @@ async function api(path, input, method = "POST", uploadId) {
 async function start() {
   // Only retry the initial read. Booking and account writes keep their
   // existing confirmation and recovery rules.
+  message("Loading Canteen Slots…");
   const deadline = Date.now() + 120000;
   for (;;) {
     try {
@@ -111,7 +119,7 @@ async function start() {
     } catch (err) {
       if (![502, 503, 504].includes(err.status) && err.name !== "TimeoutError") throw err;
       if (Date.now() >= deadline) throw Error("The service is taking longer than expected.");
-      const waiting = "Starting Canteen Slots… This can take a minute.";
+      const waiting = "Starting Canteen Slots… This may take about two minutes.";
       if (notice.textContent !== waiting) notice.textContent = waiting;
       await new Promise(resolve => setTimeout(resolve, 2000));
     }
@@ -169,6 +177,7 @@ function setupAuth() {
 function authField(name, label, placeholder, autocomplete, type = "text") {
   const input = `<input id="auth-${name}" name="${name}" type="${type}" required
     placeholder="${placeholder}" autocomplete="${autocomplete}"
+    ${name === "password" && autocomplete === "new-password" ? 'aria-describedby="password-help"' : ""}
     ${name === "user" || name === "email" ? 'autocapitalize="none" spellcheck="false"' : ""}>`;
   return `<div><label for="auth-${name}">${label}</label>${type === "password"
     ? `<div class="secret">${input}<button type="button" class="link" aria-controls="auth-${name}"
@@ -177,12 +186,10 @@ function authField(name, label, placeholder, autocomplete, type = "text") {
 
 function demoHints() {
   if (!me.demo) return "";
-  const legacy = me.staff && new URLSearchParams(location.search).has("legacy");
-  const users = !me.staff ? ["asha", "dev"] : legacy ? ["mira", "ravi", "tara"] : ["canteen"];
+  const users = !me.staff ? ["asha", "dev"] : ["canteen"];
   return `<details class="demo"><summary><strong>Local demo</strong>
     <span class="row">${users.map(cap).join(" or ")}<span>Show login details</span><em>Hide login details</em></span></summary>
     ${users.map(user => `<p data-demo="${user}">${user}: ${user}-snow26</p>`).join("")}
-    ${me.staff ? `<a href="${legacy ? "/" : "?legacy"}">${legacy ? "Single operator demo" : "Older three-role demo"}</a>` : ""}
     </details>`;
 }
 
@@ -196,7 +203,7 @@ function authView(view, moveFocus = true) {
   const codeFields = () => authField("email", "College email", "you@college.edu", "email", "email") +
     '<button type="button" class="link" data-send-code>Send email code</button>' +
     authField("code", "Email code", "8 digits, valid for 10 minutes", "one-time-code");
-  const passwords = () => authField("password", "Password", "At least 8 characters", "new-password", "password") +
+  const passwords = () => '<small id="password-help">Use at least 8 characters, excluding spaces at the ends. The limit is 72 bytes. Some letters and emoji use several bytes.</small>' + authField("password", "Password", "At least 8 characters", "new-password", "password") +
     authField("confirmPassword", "Confirm password", "Re-enter your password", "new-password", "password");
   if (view === "reset") {
     login.innerHTML = heading("Reset password", "Send a code to your registered email, then enter a new password.") +
@@ -208,6 +215,7 @@ function authView(view, moveFocus = true) {
       <button type="button" class="primary" data-view="login">Continue to sign in</button>`;
   } else if (view === "register") {
     login.innerHTML = heading("Create account", "For students only. All fields are required.") +
+      (me.emailCodes ? "" : "<p>This preview does not verify email or student status. There is no password reset. Keep your password safe.</p>") +
       authField("fullName", "Full name", "Enter your full name", "name") +
       (me.emailCodes ? codeFields() : authField("email", "College email", "you@college.edu", "email", "email")) +
       authField("studentId", "Student ID or roll number", "Enter ID or roll number", "off") +
@@ -278,7 +286,7 @@ function authErrors(errors, summary = "Check the marked fields below.") {
     error.id = field.id + "-error";
     error.textContent = text;
     field.setAttribute("aria-invalid", "true");
-    field.setAttribute("aria-describedby", error.id);
+    field.setAttribute("aria-describedby", field.name === "password" && $("#password-help") ? error.id + " password-help" : error.id);
     (field.closest(".secret") || field).after(error);
   }
   login.querySelector('[aria-invalid="true"]')?.focus();
@@ -292,7 +300,8 @@ login.onsubmit = async (e) => {
   if (register && (me.staff || !me.registration)) return;
   for (const field of login.querySelectorAll("[aria-invalid]")) {
     field.removeAttribute("aria-invalid");
-    field.removeAttribute("aria-describedby");
+    if (field.name === "password" && $("#password-help")) field.setAttribute("aria-describedby", "password-help");
+    else field.removeAttribute("aria-describedby");
   }
   login.querySelectorAll(".field-error").forEach(el => el.remove());
   const values = Object.fromEntries(new FormData(login));
@@ -301,7 +310,7 @@ login.onsubmit = async (e) => {
     INVALID_NAME: { fullName: "Enter your full name." },
     INVALID_EMAIL: { email: "Enter a complete college email address." },
     INVALID_STUDENT_ID: { studentId: "Enter a valid student ID or roll number." },
-    INVALID_PASSWORD: { password: "Use at least 8 characters (excluding outer spaces) and at most 72 UTF-8 bytes." },
+    INVALID_PASSWORD: { password: "Use at least 8 characters, excluding spaces at the ends." },
   };
   if (register) {
     for (const key of ["fullName", "studentId", "email"]) values[key] = values[key].trim();
@@ -316,14 +325,19 @@ login.onsubmit = async (e) => {
       if (!login.elements.email.validity.valid) Object.assign(errors, invalid.INVALID_EMAIL);
       if (!/^[0-9]{8}$/.test(values.code)) errors.code = "Enter the 8-digit code from your email.";
     }
-    if ([...values.password.trim()].length < 8 || new TextEncoder().encode(values.password).length > 72)
+    const bytes = new TextEncoder().encode(values.password).length;
+    if (!bytes) errors.password = "Enter a password.";
+    else if (bytes > 72)
+      errors.password = `Your password uses ${bytes} of 72 allowed bytes. Shorten it or use fewer multi-byte characters.`;
+    else if ([...values.password.trim()].length < 8)
       Object.assign(errors, invalid.INVALID_PASSWORD);
-    if (!values.confirmPassword || values.password !== values.confirmPassword)
+    if (!values.confirmPassword) errors.confirmPassword = "Confirm your password.";
+    else if (values.password !== values.confirmPassword)
       errors.confirmPassword = "Passwords don’t match. Try again.";
     delete values.confirmPassword;
   } else {
     values.user = values.user.trim();
-    if (!values.user) errors.user = me.staff ? "Enter your staff username." : "Enter your email or username.";
+    if (!values.user) errors.user = me.staff ? "Enter your staff username." : me.demo ? "Enter your email or username." : me.registration ? "Enter your college email." : "Enter your student username.";
     if (!values.password) errors.password = "Enter your password.";
   }
   if (Object.keys(errors).length) return authErrors(errors);
@@ -427,12 +441,30 @@ async function book(request, replay = false) {
   if (navigator.locks) return navigator.locks.request(pendingKey(), reserve);
   return reserve();
 }
+async function changePage(page) {
+  if (page > historyPage) historyCursors[page] = data.next;
+  historyCursors.length = page + 1;
+  historyPage = page;
+  seq++;
+  refreshing = false;
+  await refresh();
+  return !offline && !sessionChanged;
+}
 async function refresh() {
   if (sessionChanged || !me?.user || busy || retrying || refreshing) return;
   refreshing = true;
   const ticket = ++seq;
   try {
-    const [fresh, menu] = await Promise.all([api("board"), api("menu")]);
+    let [fresh, menu] = await Promise.all([api("board"), api("menu")]);
+    // An order completed while viewing older history moved to page one.
+    // Retrieve its terminal state before clearing the active ticket.
+    if (ticket === seq && historyPage && !me.staff && data && active() &&
+        !fresh.orders.some(o => o.ID === active().ID)) {
+      historyPage = 0;
+      fresh = await api("board");
+    }
+    if (menu?.serviceDate && fresh.serviceDate && menu.serviceDate !== fresh.serviceDate)
+      throw Error("Service date changed");
     fresh.dynamic = !!menu;
     fresh.items = menu?.items ?? [
       {
@@ -464,15 +496,18 @@ async function refresh() {
       if (notice.hasAttribute("data-confirmed") && order &&
           (order.State !== previous.State || slot.Delay !== previousDelay)) message("");
       // Keep announcements outside the replaced board, even while viewing history.
-      if (order?.State === "Collected") {
+      if (order && finished(order)) {
         if (!active()) void clearPickupAlerts();
         $("#pickup-update").classList.toggle("collected", !active() && !historyOpen);
-        $("#pickup-update").textContent = "Order collected. See booking history.";
+        $("#pickup-update").textContent = order.State === "Missed"
+          ? "Pickup marked missed. You can book again. See booking history."
+          : "Order collected. See booking history.";
       } else if (order?.State === "Ready" && previous.State !== "Ready")
         $("#pickup-update").textContent = "Your order is ready for pickup.";
-      else if (order?.State === "Reserved" && slot.Delay !== previousDelay)
+      else if (order?.State === "Reserved" && slot.Delay !== previousDelay && !overdue(slot))
         $("#pickup-update").textContent = "Updated pickup time: " + time(slot.startsAt + slot.Delay * 60) + " IST.";
     } else if (!me.staff && active()) {
+      if (selectionNotice) message("");
       $("#pickup-update").classList.remove("collected");
       $("#pickup-update").textContent = "";
     }
@@ -503,14 +538,14 @@ async function refresh() {
       offline = true;
       const indicator = $("#connection");
       if (indicator) {
-        indicator.textContent = "Offline";
+        indicator.textContent = navigator.onLine ? "Refresh failed" : "Offline";
         indicator.classList.add("warm");
         old = "";
       }
       $("#archiveDialog[open]")?.close();
       const interrupted = board.contains(document.activeElement);
       board.inert = true;
-      message("Offline. Times and availability may be outdated.", refresh);
+      message((navigator.onLine ? "Couldn’t refresh." : "You’re offline.") + " Times and availability may be outdated.", refresh);
       if (interrupted) notice.querySelector("button").focus();
     }
   } finally {
@@ -536,10 +571,11 @@ async function clearPickupAlerts() {
     // Browser notification cleanup must not block sign-out or live tracking.
   }
 }
+const alertsAvailable = () => me.publicKey && window.PushManager && window.Notification && navigator.serviceWorker;
 async function alertMe() {
-  if (!window.PushManager || !me.publicKey || !window.Notification)
+  if (!alertsAvailable())
     throw Error(
-      "Use Chrome on localhost or HTTPS. Live tracking is available.",
+      "Alerts are unavailable. Keep this page open for updates.",
     );
   if ((await Notification.requestPermission()) !== "granted")
     throw Error("Notifications are off. Check this page for updates.");
@@ -652,11 +688,19 @@ const day = (slot) => {
 };
 const upcoming = () => data.slots.filter(s => !data.upcoming || data.upcoming.includes(s.slotId));
 const hours = () => !data.rolling ? "" : upcoming().length
-  ? "Pickup hours · 10 AM–8 PM IST"
+  ? "Pickup hours · 10 AM–8 PM IST. Up to five windows appear at a time, updated every 15 minutes. Book before 7:45 PM IST."
   : "No more pickup windows today. Tomorrow’s pickups start at 10 AM IST.";
 const itemById = (id) => data.items.find((i) => i.itemId === id);
 const windowById = (id) => data.slots.find((s) => s.slotId === id);
-const active = () => data.orders.find((o) => o.State !== "Collected");
+const finished = o => ["Collected", "Missed"].includes(o.State);
+const active = () => data.orders.find(o => !finished(o));
+const overdue = s => (data.now ?? Date.now() / 1000) >= s.endsAt + s.Delay * 60;
+const priceNote = '<p class="price-note">Prices are for reference only. No payment is taken here.</p>';
+function pages() {
+  if (!historyPage && !data.more) return "";
+  return `<div class="row">${historyPage ? button("Newer", "page:" + (historyPage - 1), "soft") : ""}
+    <span>Page ${historyPage + 1}</span>${data.more ? button("Older", "page:" + (historyPage + 1), "soft") : ""}</div>`;
+}
 let lastBanner,
   tab = "Orders",
   selected,
@@ -722,6 +766,7 @@ function draw() {
           ? "That item is no longer available. Choose another dish."
           : "The menu changed. Review the item before booking.",
       );
+      selectionNotice = true;
       selected = null;
     }
   }
@@ -737,10 +782,13 @@ function draw() {
   const action = focused?.dataset.do;
   const hadFocus = board.contains(focused);
   const expanded = [...board.querySelectorAll("details[open]")].map(d => d.id);
+  // Keep the actual draft, including its FileList, through stock refreshes.
+  const draft = editor && $("#edit");
   board.innerHTML = old = html;
+  if (draft && $("#edit")) $("#edit").replaceWith(draft);
   for (const input of inputs) {
     const next = document.getElementById(input.id);
-    if (next && next.dataset.revision === input.dataset.revision)
+    if (input.type !== "file" && next && next.dataset.revision === input.dataset.revision)
       next.value = input.value;
   }
   for (const id of expanded) {
@@ -794,17 +842,17 @@ function description(i) {
 }
 function studentView() {
   if (historyOpen) {
-    const past = data.orders.filter((o) => o.State === "Collected");
+    const past = data.orders.filter(finished);
     return (
       title("Booking history", button(active() ? "Back to pickup" : "Back to menu", "back", "link")) +
       '<div class="stack">' +
       (past
         .map(
           (o) =>
-            `<article class="panel stack">${dishSummary(o, true)}<div class="row">${pill("Collected")}<p>${range(windowById(o.Slot))} · ${day(windowById(o.Slot))}</p></div></article>`,
+            `<article class="panel stack">${dishSummary(o, true)}<div class="row">${pill(o.State, o.State === "Missed")}<p>${range(windowById(o.Slot))} · ${day(windowById(o.Slot))}</p></div></article>`,
         )
-        .join("") || "<p>No collected orders yet.</p>") +
-      "</div>"
+        .join("") || "<p>No completed pickups yet.</p>") +
+      "</div>" + pages()
     );
   }
   const current = active();
@@ -816,15 +864,16 @@ function studentView() {
     const s = windowById(current.Slot),
       ready = current.State === "Ready";
     return (
-      `<div class="pickup">${dishSummary(current, true)}<div>
+      `<div class="pickup current-ticket">${dishSummary(current, true)}<div>
  ${title("Your pickup")}
  <article class="panel stack ticket">
+ <div class="rule">Show at pickup<strong class="code">${esc(current.Code)}</strong></div>
+ ${overdue(s) ? '<p class="warn">Pickup window passed. Check with Frostbite Kitchen before returning. Staff can resolve a missed pickup.</p>' : ""}
  <div>${pill(ready ? "Ready for pickup" : s.Delay ? "Delayed by " + s.Delay + " min" : "Preparing", !ready && s.Delay)}
- <h3>${ready ? "Your order is ready" : s.Delay ? "Return at " + time(s.startsAt + s.Delay * 60) : range(s)}</h3></div>
+ <h3>${ready ? "Your order is ready" : overdue(s) ? "Check with the counter" : s.Delay ? "Return at " + time(s.startsAt + s.Delay * 60) : range(s)}</h3></div>
  <p>${ready ? "Show your code at Frostbite Kitchen." : day(s) + " · Frostbite Kitchen"}</p>
  ${s.Delay || ready ? `<p>Original window · ${range(s)} · ${day(s)}</p>` : ""}
- <div class="rule">Show at pickup<strong class="code">${esc(current.Code)}</strong></div>
- ${enabled ? pill("Alerts on") : button("Enable pickup alerts", "alert")}
+ ${enabled ? pill("Alerts on") : alertsAvailable() ? button("Enable pickup alerts", "alert") : "<p>Alerts unavailable. Keep this page open for updates.</p>"}
  <p>Tracking updates automatically while this page is open.</p></article>
  ${historyLink}</div></div>`
     );
@@ -833,6 +882,8 @@ function studentView() {
     return `<div class="pickup"><div>${dishSummary(selected)}
       ${button("← Change item", "back", "link")}</div><div>
       ${title("Choose a pickup time", "", hours())}
+      <p>Reserve confirms one serving immediately. You can’t cancel or book again until you collect it or staff mark it missed after the pickup window ends, including any delay.</p>
+      ${priceNote}
       <div class="stack">${upcoming().map((s) => {
         const can = s.open && s.remaining > 0;
         const label = !s.open ? (s.Paused ? "Paused" : "Closed") :
@@ -847,13 +898,13 @@ function studentView() {
   }
   return (
     title("Choose a dish", '<span class="sub">1 serving</span>', hours()) +
-    '<div class="grid menu">' +
+    priceNote + '<div class="grid menu">' +
     (data.items
       .map(
         (i) => `<article class="panel food">${photo(i)}<div class="details">
  <div class="row"><h3>${esc(i.name)}</h3>${price(i.pricePaise)}</div>${description(i)}
  <div class="row meta"><span>${esc(i.dietaryLabel)}</span>
- <span class="${!i.available || i.remaining <= 2 ? "warn" : ""}">${!i.available ? "Sold out" : i.remaining == null ? "" : i.remaining + " left today"}</span></div>
+ <span class="${!i.available || i.remaining <= 2 ? "warn" : ""}">${!i.available ? "" : i.remaining == null ? "" : i.remaining + " left today"}</span></div>
  ${i.available && !upcoming().length ? "<button disabled>Closed today</button>" : i.available ? button("Choose a time", "choose:" + i.itemId, "", i.name) : "<button disabled>Sold out</button>"}</div></article>`,
       )
       .join("") || "<p>The menu hasn’t opened yet.</p>") +
@@ -924,7 +975,7 @@ function staffView() {
       .join("") +
     "</div>";
   if (tab === "Menu") return nav + (editor ? editView() : inventory());
-  if (tab === "Activity") return nav + activity();
+  if (tab === "Activity") return nav + activity() + pages();
   const control = tab === "Controls";
   const dashboard = operator && !control;
   return (
@@ -940,23 +991,25 @@ function staffView() {
         const id = s.slotId,
           used = s.Capacity - s.remaining;
         const orders = data.orders
-          .filter((o) => o.Slot === id && o.State !== "Collected")
+          .filter((o) => o.Slot === id && !finished(o))
           .reverse();
         const readyCount = orders.filter(o => o.State === "Ready").length;
+        const windowLabel = day(s) + " · " + range(s);
+        const closed = data.rolling && !data.upcoming.includes(id);
         const field = (label, action, value, min, max) => {
           const name = action + id;
           return `<div class="stack field"><label for="${name}">${label}</label>
-            <div class="row"><input id="${name}" aria-label="${label} · ${range(s)}" data-revision="${s.Revision}" type="number" min="${min}" max="${max}" value="${value}" required>
-            ${button("Save", action + ":" + id, "soft", label + " · " + range(s))}</div></div>`;
+            <div class="row"><input id="${name}" aria-label="${label} · ${windowLabel}" data-revision="${s.Revision}" type="number" min="${min}" max="${max}" value="${value}" required>
+            ${button("Save", action + ":" + id, "soft", label + " · " + windowLabel)}</div></div>`;
         };
         const delayLimit = data.rolling ? Math.min(180, 1200 - Number(id.slice(-4,-2))*60 - Number(id.slice(-2))) : 180;
-        const controls = `
-          ${button(s.Paused ? "Resume bookings" : "Pause bookings", (s.Paused ? "resume:" : "pause:") + id, s.Paused ? "" : "amber", range(s))}
-          ${field("Capacity (servings)", "capacity", s.Capacity, used, 999)}
-          ${field("Delay (minutes)", "delay", s.Delay, 0, delayLimit)}
+        const controls = (closed ? "<p>Bookings closed. Existing orders stay valid.</p>" : `
+          ${button(s.Paused ? "Resume bookings" : "Pause bookings", (s.Paused ? "resume:" : "pause:") + id, s.Paused ? "" : "amber", windowLabel)}
+          ${field("Capacity (servings)", "capacity", s.Capacity, used, 999)}`) + (overdue(s) ? "" : `
+          ${field("Delay (minutes, max " + delayLimit + ")", "delay", s.Delay, 0, delayLimit)}
           <p>Pickup estimate · ${time(s.startsAt + s.Delay * 60)} IST</p>
-          <small>Confirmed bookings stay valid.</small>`;
-        const summary = `<div class="row"><h3>${data.serviceDate && id.slice(0,8) !== data.serviceDate ? day(s) + " · " : ""}${range(s)}</h3>${pill(s.Paused ? "Paused" : !s.open ? "Closed" : s.remaining ? s.remaining + " left" : "Full", s.Paused || !s.remaining)}</div>
+          <small>Confirmed bookings stay valid.</small>`);
+        const summary = `<div class="row"><h3>${data.serviceDate && id.slice(0,8) !== data.serviceDate ? day(s) + " · " : ""}${range(s)}</h3>${pill(closed ? "Closed" : s.Paused ? "Paused" : !s.open ? "Closed" : s.remaining ? s.remaining + " left" : "Full", s.Paused || !s.remaining)}</div>
           <p>${used} of ${s.Capacity} booked · ${orders.length - readyCount} preparing · ${readyCount} ready</p>
           <p>${s.Delay ? s.Delay + " min delay" : "On time"}</p>`;
         if (control) return `<section class="panel stack">${summary}${controls}</section>`;
@@ -964,15 +1017,16 @@ function staffView() {
          .map((o) => {
            const ready = o.State === "Ready",
              key = o.Student + "." + o.ID,
-             context = cap(o.Student) + " · " + range(s);
+             context = cap(o.Student) + " · " + windowLabel;
            return `<article class="stack order${ready ? " ready" : ""}"><div class="row"><b>${esc(cap(o.Student))}</b>${pill(ready ? "Ready" : "Preparing", !ready)}</div>${orderInfo(o)}
  ${!ready && (operator || me.role === "kitchen") ? button("Mark ready", "ready:" + key, "", context) : ""}
+ ${operator && overdue(s) ? button("Mark missed", "missed:" + key, "link warn", context) : ""}
  </article>`;
          })
          .join("") || "<p>No active orders in this window.</p>";
         const next = data.slots[index + 1];
         const jump = dashboard && next
-          ? button("View " + time(next.startsAt) + " window", "window:" + next.slotId, "soft")
+          ? button("View " + time(next.startsAt) + " window", "window:" + next.slotId, "soft", day(next))
           : "";
         const sidebar = dashboard ? `<aside class="stack">
           <section class="panel stack"><h3>Window controls</h3>${controls}</section>
@@ -991,8 +1045,9 @@ function activity(recent = false) {
     (entries
       .map((e) => {
         let change = e.Change;
-        const slot = windowById(e.Target.replace(/^SLOT#/, ""));
-        if (slot) change = range(slot) + " · " + change;
+        const slot = /^SLOT#(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})$/.exec(e.Target);
+        if (slot) change = slot[1] + "-" + slot[2] + "-" + slot[3] + " · " + slot[4] + ":" + slot[5] + " IST · " + change.replace(/ bowls$/, " servings");
+        if (e.Target.startsWith("BOOKING#")) change = "Order " + e.Target.split("#").pop().slice(0, 8) + " · " + change;
         if (e.Action.startsWith("menu.") && change.includes(" -> ")) {
           try {
             const item = JSON.parse(
@@ -1013,7 +1068,7 @@ function activity(recent = false) {
             change = "Menu updated";
           }
         }
-        return `<article class="${recent ? "event" : "panel"}"><div class="row"><b>${esc(cap(e.Actor))} · ${esc(e.Action)}</b><small>${time(e.At / 1000)} IST</small></div><p>${esc(change)}</p></article>`;
+        return `<article class="${recent ? "event" : "panel"}"><div class="row"><b>${esc(cap(e.Actor))} · ${esc(e.Action)}</b><small>${fmt(e.At / 1000, {day:"numeric",month:"short",year:"numeric"})} · ${time(e.At / 1000)} IST</small></div><p>${esc(change)}</p></article>`;
       })
       .join("") || "<p>Changes to orders and windows will appear here.</p>") +
     "</section>"
@@ -1052,7 +1107,7 @@ function editView() {
       button("Cancel", "tab:Menu", "link"),
     ) +
     `<form id="edit" class="form panel">
- <div class="row">${photo(i)}<div class="stack"><b>Item image</b>${button(i.image ? "Change image" : "Choose image", "pick", "soft")}<input hidden id="image" type="file" accept="image/png,image/jpeg,image/webp"><small>PNG, JPG or WebP · up to 4 MB</small></div></div>
+ <div class="row">${photo(i)}<div class="stack"><b>Item image</b>${button(i.image ? "Change image" : "Choose image", "pick", "soft")}<input hidden id="image" type="file" accept="image/png,image/jpeg,image/webp"><small>PNG, JPG or WebP · up to 4 MB, 8 megapixels and 4,096 pixels per side</small></div></div>
  <label>Item name<input name="name" required maxlength="120" value="${esc(i.name)}" placeholder="Chicken fried rice"></label>
  <label>Description<textarea name="description" rows="2" maxlength="600">${esc(i.description)}</textarea></label>
  <div class="grid pair">
@@ -1104,12 +1159,85 @@ board.addEventListener("change", (e) => {
   box.append(img);
 });
 
+let editDate;
+function dirtyEdit() {
+  const form = $("#edit");
+  return editor && form && (Array.from(form.querySelectorAll("input,textarea")).some(
+    input => input.value !== input.defaultValue) || form.elements.diet.value !== editor.dietaryLabel);
+}
+function discardEdit() {
+  return !dirtyEdit() || confirm("Discard your unsaved menu changes?");
+}
 function closeEdit() {
   clearPreview();
   editor = null;
 }
-function menuSave(i, fields, file, control = $("#edit [type=submit]")) {
-  const payload = { actionId: crypto.randomUUID(), ...fields };
+// Recreate the form from the new version. Carry over only local changes,
+// never stale availability, stock constraints, labels or photo previews.
+function reviewDraft(base, latest) {
+  const form = $("#edit");
+  const values = {};
+  const fields = [
+    ["name", "Item name", "name"], ["description", "Description", "description"],
+    ["price", "Price", "pricePaise"], ["diet", "Dietary label", "dietaryLabel"],
+    ["limit", "Daily stock limit", "limit"],
+  ];
+  for (const [name, label, key] of fields) {
+    const input = form.elements[name];
+    const value = input.value;
+    const current = key === "pricePaise" ? latest[key] / 100 : latest[key] ?? "";
+    const initial = name === "diet" ? base.dietaryLabel : input.defaultValue;
+    if (value === initial || value === String(current)) continue;
+    if (base[key] !== latest[key] &&
+        !confirm(label + " changed.\nCurrent: " + current + "\nDraft: " + value +
+          "\nOK keeps your draft. Cancel uses the current value.")) continue;
+    values[name] = value;
+  }
+  const fileInput = form.elements.image;
+  const keepPhoto = fileInput.files.length && (base.image === latest.image ||
+    confirm("The menu photo changed. OK keeps your selected file. Cancel uses the current photo."));
+  clearPreview();
+  editDate = data.serviceDate;
+  editor = latest;
+  form.remove();
+  old = "";
+  draw();
+  const next = $("#edit");
+  for (const [name, value] of Object.entries(values)) next.elements[name].value = value;
+  if (keepPhoto) {
+    next.elements.image.replaceWith(fileInput);
+    fileInput.dispatchEvent(new Event("change", {bubbles: true}));
+  }
+  $("#estimate").textContent = estimate(Number(next.elements.limit.value));
+  message("Draft retained. Check the details and stock before saving again.");
+  focusHeading();
+}
+async function menuSave(i, fields, file, control = $("#edit [type=submit]")) {
+  if (editor) {
+    const latest = i.itemId ? itemById(i.itemId) : i;
+    if (!latest || latest.archived) return message("Item no longer available. Copy your changes before leaving.");
+    if (editDate !== data.serviceDate || latest.revision !== i.revision) {
+      const details = latest.itemId
+        ? [latest.name, latest.description, latest.dietaryLabel, "₹" + latest.pricePaise / 100,
+          latest.accepted + " booked of " + latest.limit, latest.manualAvailable ? "Open" : "Sold out"].join(" · ")
+        : "New item";
+      if (!confirm("Menu changed. Current menu for " + day() + ":\n" + details +
+          "\nKeep your draft for this version? Review it before saving again.")) return;
+      return reviewDraft(i, latest);
+    }
+  }
+  if (file) {
+    try {
+      const image = await createImageBitmap(file);
+      const {width, height} = image;
+      image.close();
+      if (Math.max(width,height) > 4096) return message("Resize the photo to 4,096 pixels or less on each side.");
+      if (width * height > 8000000) return message("Reduce the photo to 8 megapixels or less.");
+    } catch { return message("Choose a readable JPEG, PNG or WebP photo."); }
+    if (i !== editor || busy || $("#image")?.files[0] !== file) return;
+  }
+  const serviceDate = editor ? editDate : data.serviceDate;
+  const payload = { actionId: crypto.randomUUID(), serviceDate, ...fields };
   if (i.itemId) payload.revision = i.revision;
   return send(
     i.itemId ? "menu/" + i.itemId : "menu",
@@ -1142,9 +1270,10 @@ const failures = {
   ITEM_SOLD_OUT: "The last serving just went. Choose another dish.",
   STALE_REVISION:
     "Bookings or item details changed. Reopen the item and review the latest stock.",
+  SERVICE_DATE_CHANGED: "The service day changed. Review today’s menu.",
   LIMIT_BELOW_ACCEPTED: "The limit must cover confirmed bookings.",
   INVALID_IMAGE: "Choose a valid PNG, JPEG or WebP file.",
-  IMAGE_TOO_LARGE: "Use a smaller photo, up to 4 MB and 8 megapixels.",
+  IMAGE_TOO_LARGE: "Use a photo up to 4 MB, 8 megapixels and 4,096 pixels per side.",
   INVALID_ITEM: "Check the item details and shorten any long text.",
 };
 function actionFeedback(path, payload) {
@@ -1158,6 +1287,7 @@ function actionFeedback(path, payload) {
     return ["Saving…", "Menu item saved."];
   }
   switch (payload.Action) {
+    case "missed": return ["Closing pickup…", "Pickup marked missed. The student can book again."];
     case "ready": return ["Marking ready…", "Order marked ready."];
     case "collect": return ["Verifying…", "Pickup verified. Order collected."];
     case "pause": return ["Pausing…", "Bookings paused for this window."];
@@ -1233,8 +1363,10 @@ async function send(path, payload, upload, control) {
     }
     forget();
     if (e.message.startsWith("ITEM_")) selected = null;
-    if (e.message === "STALE_REVISION") closeEdit();
+    if (editor && ["STALE_REVISION", "SERVICE_DATE_CHANGED"].includes(e.message))
+      return message("Menu changed. Your draft is safe. Choose Save to review the latest menu.");
     message(failures[e.message] || e.message);
+    if (isBook && e.message.startsWith("ITEM_")) selectionNotice = true;
   } finally {
     restore();
     busy = false;
@@ -1262,6 +1394,7 @@ document.addEventListener("click", async (e) => {
   const [action, target] = b.dataset.do.split(":");
   try {
     if (action === "logout") {
+      if (!discardEdit()) return;
       const restore = pendingLabel(b, "Signing out…");
       try {
         await api("logout", {});
@@ -1284,6 +1417,10 @@ document.addEventListener("click", async (e) => {
       location.reload();
       return;
     }
+    if (action === "page") {
+      if (await changePage(Number(target))) focusHeading();
+      return;
+    }
     if (action === "window") {
       const section = document.getElementById("window-" + target);
       section?.focus({ preventScroll: true });
@@ -1300,6 +1437,7 @@ document.addEventListener("click", async (e) => {
       return navigate();
     }
     if (action === "back" || action === "history") {
+      if (historyPage && !(await changePage(0))) return;
       historyOpen = action === "history";
       const dish = action === "back" && selected;
       selected = null;
@@ -1308,12 +1446,15 @@ document.addEventListener("click", async (e) => {
       return;
     }
     if (action === "tab") {
+      if (!discardEdit()) return;
+      if (historyPage && !(await changePage(0))) return;
       closeEdit();
       lookup = null;
       tab = target;
       return navigate();
     }
     if (action === "add" || action === "edit") {
+      editDate = data.serviceDate;
       editor = target
         ? itemById(target)
         : { accepted: 0, limit: 20, dietaryLabel: "Veg" };
@@ -1323,18 +1464,14 @@ document.addEventListener("click", async (e) => {
     if (action === "confirmArchive") return $("#archiveDialog").showModal();
     if (action === "cancelArchive") return $("#archiveDialog").close();
     if (action === "archive") {
+      if (!discardEdit()) return;
       $("#archiveDialog").close();
       return menuSave(editor, { archived: true }, null, $('[data-do="confirmArchive"]'));
     }
     if (action === "restore")
       return menuSave(itemById(target), { archived: false }, null, b);
     if (action === "manual") {
-      const form = $("#edit");
-      const dirty =
-        Array.from(form.querySelectorAll("input,textarea")).some(
-          (input) => input.value !== input.defaultValue,
-        ) || form.elements.diet.value !== editor.dietaryLabel;
-      if (dirty && !confirm("Change availability and discard unsaved edits?"))
+      if (dirtyEdit() && !confirm("Change availability and discard unsaved edits?"))
         return;
       return menuSave(editor, { manualAvailable: !editor.manualAvailable }, null, b);
     }
@@ -1365,6 +1502,10 @@ document.addEventListener("click", async (e) => {
       }
     } else {
       payload.Student = order.Student;
+      if (action === "missed") {
+        const window = windowById(order.Slot);
+        if (!confirm(`Mark ${order.ItemName} (${day(window)} · ${range(window)}) missed for ${cap(order.Student)}? This closes the ticket permanently. The serving remains used and the student can book again.`)) return;
+      }
       if (action === "collect") {
         const match = lookup?.match;
         if (!match || match.id !== order.ID || match.student !== order.Student ||
@@ -1382,7 +1523,10 @@ window.addEventListener("storage", (event) => {
   if (!me?.user || me.staff || event.key !== pendingKey() || busy) return;
   reconcileBooking();
 });
-start().catch((err) => message(err.message, () => location.reload()));
+start().catch(() => {
+  message("Couldn’t connect to Canteen Slots. Check your connection or try again shortly.", () => location.reload());
+  if (document.activeElement === document.body) notice.querySelector("button")?.focus();
+});
 setInterval(() => {
   if (!document.hidden) refresh();
 }, 4000);

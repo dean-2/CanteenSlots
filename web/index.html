@@ -459,7 +459,7 @@
       background: #fbfcf9;
       min-height: 50px;
       padding: 12px 14px;
-      border-color: #8aafa5;
+      border-color: #567e73;
       border-radius: 12px;
     }
     #login input::placeholder {
@@ -1002,6 +1002,30 @@
         from { clip-path: inset(0 0 100%); }
         to { clip-path: inset(0); }
       }
+    }
+    .price-note { margin: 10px 0 16px; }
+    #status button { display: block; margin: 8px 0 0; }
+    .auth, .auth #login, #login > *, #login .secret, #login input {
+      min-width: 0;
+      max-inline-size: 100%;
+      overflow-wrap: anywhere;
+    }
+    @media (max-width: 620px) {
+      .current-ticket > .summary { order: 2; }
+      .current-ticket .rule { border: 0; padding-top: 0; }
+      main:has(.pickup) #hero {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+      }
+    }
+    @media (max-width: 370px) {
+      #login .secret { display: flex; flex-wrap: wrap; }
+      #login .secret input { padding-right: 10px; }
+      #login .secret button { position: static; margin-left: auto; }
+      #login button { max-width: 100%; white-space: normal; }
     }
   </style>
   <header>

@@ -129,7 +129,7 @@ func (s store) insertDish(ctx context.Context, row item) error {
 	return nil
 }
 func (f *fair) menu(ctx context.Context, w http.ResponseWriter) {
-	rows, err := f.scan(ctx)
+	rows, _, err := f.dashboardRows(ctx, true)
 	if err != nil {
 		fail(w, 503, "Could not refresh menu")
 		return
@@ -157,6 +157,7 @@ func (f *fair) menu(ctx context.Context, w http.ResponseWriter) {
 }
 
 type menuEdit struct {
+	ServiceDate string  `json:"serviceDate,omitempty"`
 	ActionID    string  `json:"actionId"`
 	Revision    *int64  `json:"revision"`
 	Name        *string `json:"name"`
@@ -207,6 +208,7 @@ func (m mutation) save(ctx context.Context, f *fair, w http.ResponseWriter, put 
 	_, err := f.db.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{TransactItems: []types.TransactWriteItem{
 		{Put: put}, {Put: &types.Put{TableName: &f.table, Item: audit, ConditionExpression: aws.String("attribute_not_exists(pk)")}},
 	}})
+	changed(ctx, m.target, value(audit, "pk"))
 	if err == nil {
 		respond(w, 200, response)
 		return
@@ -245,6 +247,10 @@ func (f *fair) editMenu(ctx context.Context, w http.ResponseWriter, r *http.Requ
 	payload, _ := json.Marshal(in)
 	m := mutation{in.ActionID, action, menuKey(id), action + "/" + id + "/" + string(payload)}
 	if m.replay(ctx, f, w) {
+		return
+	}
+	if (calendar.rolling || in.ServiceDate != "") && in.ServiceDate != serviceDate() {
+		menuError(w, 409, "SERVICE_DATE_CHANGED")
 		return
 	}
 	d := dish{ID: id, inventory: &inventory{Manual: true}}

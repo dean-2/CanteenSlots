@@ -108,6 +108,9 @@ func (f *fair) lookupPickup(ctx context.Context, w http.ResponseWriter, r *http.
 		return
 	}
 	switch value(row, "state") {
+	case "Missed":
+		fail(w, 409, "This pickup was marked missed.")
+		return
 	case "Collected":
 		fail(w, 409, "This order was already collected.")
 		return

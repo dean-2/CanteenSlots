@@ -16,7 +16,7 @@ type change struct {
 	Revision, Amount, Remaining       int64
 }
 
-var operatorActions = map[string]bool{"pause": true, "resume": true, "capacity": true, "delay": true, "ready": true, "collect": true}
+var operatorActions = map[string]bool{"pause": true, "resume": true, "capacity": true, "delay": true, "ready": true, "collect": true, "missed": true}
 
 func matchesCode(row item, submitted string) bool {
 	expected := value(row, "pickupCode")
@@ -33,7 +33,7 @@ func (f *fair) action(ctx context.Context, w http.ResponseWriter, r *http.Reques
 		fail(w, 403, "Role cannot perform this action")
 		return
 	}
-	isOrder := c.Action == "ready" || c.Action == "collect"
+	isOrder := c.Action == "ready" || c.Action == "collect" || c.Action == "missed"
 	if !uuid.MatchString(c.ID) || c.Revision < 0 || isOrder && (!uuid.MatchString(c.Target) || roleFor(c.Student) != "student") || !isOrder && !slotID.MatchString(c.Target) {
 		fail(w, 400, "Invalid action")
 		return
@@ -99,6 +99,14 @@ func (f *fair) action(ctx context.Context, w http.ResponseWriter, r *http.Reques
 	writes := []types.TransactWriteItem{}
 	var detail string
 	if !isOrder {
+		if calendar.rolling && c.Action == "delay" && time.Now().Unix() >= integer(row, "endsAt")+60*max(0, integer(row, "delay")) {
+			fail(w, 409, "The pickup window has ended.")
+			return
+		}
+		if calendar.rolling && c.Action != "delay" && integer(row, "startsAt") <= time.Now().Unix() {
+			fail(w, 409, "Bookings have closed for this window.")
+			return
+		}
 		left, cap := integer(row, "remaining"), integer(row, "capacity")
 		if c.Remaining != left {
 			fail(w, 409, "Booking count changed. Refresh and retry.")
@@ -122,7 +130,7 @@ func (f *fair) action(ctx context.Context, w http.ResponseWriter, r *http.Reques
 			}
 			row["capacity"] = number(c.Amount)
 			row["remaining"] = number(c.Amount - cap + left)
-			detail = fmt.Sprintf("%d → %d bowls", cap, c.Amount)
+			detail = fmt.Sprintf("%d → %d servings", cap, c.Amount)
 		case "delay":
 			start := time.Unix(integer(row, "startsAt"), 0).In(ist)
 			limit := min(180, 20*60-start.Hour()*60-start.Minute())
@@ -139,12 +147,38 @@ func (f *fair) action(ctx context.Context, w http.ResponseWriter, r *http.Reques
 		}
 	} else {
 		prev, next := "Reserved", "Ready"
+		if c.Action == "missed" {
+			prev, next = value(row, "state"), "Missed"
+			if prev != "Reserved" && prev != "Ready" {
+				fail(w, 409, "Order is already closed.")
+				return
+			}
+			slotKey := key("SLOT#" + value(row, "slotId"))
+			slot, err := f.read(ctx, value(slotKey, "pk"))
+			if err != nil || slot == nil {
+				fail(w, 503, "Could not check pickup time.")
+				return
+			}
+			if time.Now().Unix() < integer(slot, "endsAt")+60*max(0, integer(slot, "delay")) {
+				fail(w, 409, "The pickup window has not ended.")
+				return
+			}
+			// A delay racing this decision must not close a still-valid ticket.
+			check := &types.ConditionCheck{TableName: &f.table, Key: slotKey, ConditionExpression: aws.String("attribute_not_exists(revision)")}
+			if slot["revision"] != nil {
+				check.ConditionExpression = aws.String("revision = :v")
+				check.ExpressionAttributeValues = item{":v": number(rev(slot))}
+			}
+			writes = append(writes, types.TransactWriteItem{ConditionCheck: check})
+		}
 		if c.Action == "collect" {
 			prev, next = "Ready", "Collected"
 			if !matchesCode(row, c.Code) {
 				fail(w, 400, "Pickup code does not match")
 				return
 			}
+		}
+		if c.Action == "collect" || c.Action == "missed" {
 			writes = append(writes, types.TransactWriteItem{Delete: &types.Delete{TableName: &f.table, Key: key("ACTIVE#" + c.Student + "#frostbite"), ConditionExpression: aws.String("requestId = :id"), ExpressionAttributeValues: item{":id": str(c.Target)}}})
 		}
 		if value(row, "state") != prev {
@@ -167,6 +201,7 @@ func (f *fair) action(ctx context.Context, w http.ResponseWriter, r *http.Reques
 	audit["at"] = number(time.Now().UnixMilli())
 	writes = append(writes, types.TransactWriteItem{Put: update}, types.TransactWriteItem{Put: &types.Put{TableName: &f.table, Item: audit, ConditionExpression: aws.String("attribute_not_exists(pk)")}})
 	_, e = f.db.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{TransactItems: writes})
+	changed(ctx, pk, value(audit, "pk"))
 	if e != nil {
 		if replay() {
 			return

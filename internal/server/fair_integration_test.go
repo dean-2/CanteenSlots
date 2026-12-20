@@ -76,7 +76,7 @@ func TestFair(t *testing.T) {
 	forged.Name = a.Name
 	check(call(student, &forged, "bookings", request{RequestID: one, SlotID: windows[0]}), 401)
 	check(call(staff, op, "bookings", request{RequestID: one, SlotID: windows[0]}), 403)
-	for _, action := range []string{"pause", "resume", "capacity", "delay", "ready", "collect"} {
+	for _, action := range []string{"pause", "resume", "capacity", "delay", "ready", "collect", "missed"} {
 		check(call(student, a, "action", change{ID: actionID(), Action: action}), 403)
 	}
 	check(call(staff, op, "action", change{ID: actionID(), Action: "unknown"}), 403)
@@ -259,7 +259,11 @@ func TestFair(t *testing.T) {
 		t.Fatal("historical actor lost")
 	}
 	for action := range operatorActions {
-		if seen["canteen/"+action] != 1 {
+		want := 1
+		if action == "missed" {
+			want = 0
+		} // This fixture completes pickup before expiry.
+		if seen["canteen/"+action] != want {
 			t.Fatalf("wrong audit count for %s", action)
 		}
 	}

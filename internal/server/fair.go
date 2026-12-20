@@ -36,6 +36,7 @@ type session struct {
 	until       time.Time
 }
 type fair struct {
+	dashboard                        dashboard
 	production                       bool
 	credentials                      sync.RWMutex
 	codes                            mailboxCodes
@@ -252,6 +253,22 @@ func (f *fair) routes(staff bool) http.Handler {
 		}
 		ctx := context.WithValue(r.Context(), identityKey{}, user)
 		ctx = context.WithValue(ctx, displayKey{}, ss.displayName)
+		ctx = context.WithValue(ctx, dashboardKey{}, &f.dashboard)
+		if raw := r.Header.Get("X-Canteen-Page"); raw != "" {
+			page, err := strconv.Atoi(raw)
+			if err != nil || page < 0 || page > 1000000 {
+				fail(w, 400, "Invalid history page")
+				return
+			}
+			ctx = context.WithValue(ctx, pageKey{}, page)
+			if after := r.Header.Get("X-Canteen-After"); after != "" {
+				if page == 0 || !uuid.MatchString(after) {
+					fail(w, 400, "Invalid history cursor")
+					return
+				}
+				ctx = context.WithValue(ctx, afterKey{}, after)
+			}
+		}
 		if calendar.rolling {
 			if err := f.lockSchedule(ctx, time.Now); err != nil {
 				fail(w, 503, "Could not refresh pickup windows")
@@ -341,7 +358,7 @@ func (f store) scan(ctx context.Context) ([]item, error) {
 	return rows, nil
 }
 func (f *fair) board(ctx context.Context, w http.ResponseWriter) {
-	rows, e := f.scan(ctx)
+	rows, more, e := f.dashboardRows(ctx, false)
 	if e != nil {
 		fail(w, 503, "Could not refresh. Try again.")
 		return
@@ -380,7 +397,7 @@ func (f *fair) board(ctx context.Context, w http.ResponseWriter) {
 		visible[id] = true
 	}
 	for _, o := range orders {
-		if role != "canteen" || o.State != "Collected" {
+		if role != "canteen" || !finished(o.State) {
 			visible[o.Slot] = true
 		}
 	}
@@ -390,5 +407,10 @@ func (f *fair) board(ctx context.Context, w http.ResponseWriter) {
 			filtered = append(filtered, s)
 		}
 	}
-	respond(w, 200, map[string]any{"upcoming": windows, "serviceDate": serviceDate(), "rolling": calendar.rolling, "slots": filtered, "orders": orders, "events": events, "user": user})
+	// dashboardRows puts the history slice before active orders and slots.
+	next := ""
+	if more {
+		next = historyID(rows[pageSize-1])
+	}
+	respond(w, 200, map[string]any{"next": next, "more": more, "now": time.Now().Unix(), "upcoming": windows, "serviceDate": serviceDate(), "rolling": calendar.rolling, "slots": filtered, "orders": orders, "events": events, "user": user})
 }
