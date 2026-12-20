@@ -57,7 +57,8 @@ func newAlerts() *alerts {
 	return a
 }
 func (a *alerts) remove(id string) { a.Lock(); delete(a.devices, id); a.Unlock() }
-func (a *alerts) subscribe(w http.ResponseWriter, r *http.Request, id, user string, until time.Time) {
+func (f *fair) subscribe(w http.ResponseWriter, r *http.Request, id string, ss session) {
+	a := f.push
 	var sub webpush.Subscription
 	if !parse(w, r, &sub) {
 		return
@@ -72,14 +73,23 @@ func (a *alerts) subscribe(w http.ResponseWriter, r *http.Request, id, user stri
 		fail(w, 400, "Use Chrome for push notifications")
 		return
 	}
+	// Parsing may have yielded to logout or another login. Serialize the
+	// final session check and device update without locking during body reads.
+	f.mu.Lock()
+	if f.sessions[id] != ss || !ss.until.After(time.Now()) {
+		f.mu.Unlock()
+		fail(w, http.StatusUnauthorized, "Please sign in")
+		return
+	}
 	a.Lock()
 	for k, d := range a.devices {
 		if d.sub.Endpoint == sub.Endpoint || time.Now().After(d.until) {
 			delete(a.devices, k)
 		}
 	}
-	a.devices[id] = device{user, sub, until}
+	a.devices[id] = device{ss.user, sub, ss.until}
 	a.Unlock()
+	f.mu.Unlock()
 	respond(w, 200, true)
 }
 func (f *fair) notify(c change) {
@@ -121,15 +131,31 @@ func (f *fair) notify(c change) {
 		} else if id != c.Target || value(row, "state") != "Ready" {
 			continue
 		}
-		status, err := a.send(ctx, d, msg)
-		if err != nil {
-			log.Print("Push unavailable. Tracking remains active.")
-			continue
+		a.deliver(ctx, k, d, msg)
+	}
+}
+
+// Avoid sending a stale snapshot after database reads, and never let a
+// late provider rejection delete a replacement subscription.
+func (a *alerts) deliver(ctx context.Context, k string, d device, msg string) {
+	a.Lock()
+	current := a.devices[k] == d && time.Now().Before(d.until)
+	a.Unlock()
+	if !current {
+		return
+	}
+	status, err := a.send(ctx, d, msg)
+	if err != nil {
+		log.Print("Push unavailable. Tracking remains active.")
+		return
+	}
+	log.Printf("Push service HTTP %d", status)
+	if status == 404 || status == 410 {
+		a.Lock()
+		if a.devices[k] == d {
+			delete(a.devices, k)
 		}
-		log.Printf("Push service HTTP %d", status)
-		if status == 404 || status == 410 {
-			a.remove(k)
-		}
+		a.Unlock()
 	}
 }
 func (a *alerts) sendPush(ctx context.Context, d device, msg string) (int, error) {

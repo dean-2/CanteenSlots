@@ -41,11 +41,19 @@ func main() {
 	} else {
 		err = s.initialize(ctx, 3)
 	}
-	cancel()
 	if err != nil {
 		log.Fatal(err)
 	}
 	f := newFair(s)
+	if !managed() {
+		// The deployment prefix includes the rehearsal ID, never the service date.
+		accounts := store{db, table + "_Accounts"}
+		if err := accounts.ensureTable(ctx); err != nil {
+			log.Fatal("account storage unavailable")
+		}
+		f.accounts = &accounts
+	}
+	cancel()
 	serve := func(address string, isStaff bool) {
 		server := http.Server{Addr: address, Handler: f.routes(isStaff), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 25 * time.Second, IdleTimeout: 60 * time.Second}
 		log.Printf("Canteen Slots at http://%s using %s", address, s.table)

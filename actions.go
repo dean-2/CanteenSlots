@@ -34,7 +34,7 @@ func (f *fair) action(ctx context.Context, w http.ResponseWriter, r *http.Reques
 		return
 	}
 	isOrder := c.Action == "ready" || c.Action == "collect"
-	if !uuid.MatchString(c.ID) || c.Revision < 0 || isOrder && (!uuid.MatchString(c.Target) || roles[c.Student] != "student") || !isOrder && !slotID.MatchString(c.Target) {
+	if !uuid.MatchString(c.ID) || c.Revision < 0 || isOrder && (!uuid.MatchString(c.Target) || roleFor(c.Student) != "student") || !isOrder && !slotID.MatchString(c.Target) {
 		fail(w, 400, "Invalid action")
 		return
 	}

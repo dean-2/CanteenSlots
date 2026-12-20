@@ -93,7 +93,7 @@ func server(t *testing.T, s repository) string {
 	t.Cleanup(srv.Close)
 	return srv.URL
 }
-func verify(t *testing.T, s store, id string, left, count int64) {
+func verify(t *testing.T, s store, id string, left, count int64, migratedCodes ...string) {
 	t.Helper()
 	row, err := s.read(t.Context(), "SLOT#"+id)
 	if err != nil || integer(row, "remaining") != left {
@@ -103,7 +103,13 @@ func verify(t *testing.T, s store, id string, left, count int64) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if int64(len(scan.Items)) != 5+count || len(scan.LastEvaluatedKey) > 0 {
+	for _, code := range migratedCodes {
+		claim, err := s.read(t.Context(), "PICKUP#"+code)
+		if err != nil || value(claim, "bookingKey") != "BOOKING#"+one {
+			t.Fatal("missing migrated code claim")
+		}
+	}
+	if int64(len(scan.Items)-len(migratedCodes)) != 5+count || len(scan.LastEvaluatedKey) > 0 {
 		t.Fatalf("unexpected table size %d", len(scan.Items))
 	}
 	t.Logf("%s remaining=%d bookings=%d", id, left, count)
@@ -254,8 +260,8 @@ func TestSeedPreservesCapacity(t *testing.T) {
 	if err := s.initialize(t.Context(), 3); err != nil {
 		t.Fatal(err)
 	}
-	verify(t, s, first, 0, 1)
-	verify(t, s, later, 2, 1)
+	verify(t, s, first, 0, 1, a.Code)
+	verify(t, s, later, 2, 1, a.Code)
 	if a.Code == "" || a.Code != post(server(t, s), request{RequestID: one, SlotID: first}).Code {
 		t.Fatal("changed code")
 	}
@@ -272,6 +278,7 @@ func TestPersistence(t *testing.T) {
 	ctx := context.WithValue(t.Context(), identityKey{}, "asha")
 	status, got := (app{s, clock}).reserve(ctx, request{RequestID: one, SlotID: first})
 	want := os.Getenv("CANTEEN_EXPECT_CODE")
+	verifyAccountPersistence(t, s, want == "")
 	if want == "" {
 		if status != 201 || got.Code == "" {
 			t.Fatal("failed to reserve before restart")

@@ -124,6 +124,10 @@ func (a app) book(w http.ResponseWriter, h *http.Request) {
 }
 
 func (a app) reserve(ctx context.Context, r request) (int, result) {
+	return a.reserveWithCodes(ctx, r, func() string { return rand.Text()[:8] })
+}
+
+func (a app) reserveWithCodes(ctx context.Context, r request, nextCode func() string) (int, result) {
 	if owner(ctx) != "" {
 		if r.ItemID == "" && r.ItemVersion == 0 {
 			r.ItemID, r.ItemVersion = noodles, 1
@@ -194,59 +198,80 @@ func (a app) reserve(ctx context.Context, r request) (int, result) {
 			return 409, result{r, reason, ""}
 		}
 		r.selected = d.details
-		// Recheck the cutoff in the transaction using the time after both reads.
-		now = a.now().Unix()
 	}
-	// Even a zero count must go through the conditional transaction.
-	code := rand.Text()[:8]
-	err = a.repo.commit(ctx, r, code, now)
-	if err == nil {
-		return 201, result{r, "BOOKED", code}
-	}
-	// The HTTP caller may already have disconnected after a successful commit.
-	recovery, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
-	defer cancel()
-	if status, res := resolve(recovery); status != 0 {
-		return status, res
-	}
-	var canceled *types.TransactionCanceledException
-	count := 2
-	if owner(ctx) != "" {
-		count = 4
-		active, e := a.repo.read(recovery, activeKey(ctx))
-		if e != nil {
-			return 503, retry
+
+	// Re-sample after all reads and on every collision. Bound the SDK call
+	// by the remaining window, then resolve ambiguous outcomes independently.
+	for attempt := 1; ; attempt++ {
+		code := nextCode()
+		sampled := a.now()
+		now = sampled.Unix()
+		remaining := time.Unix(window.Start, 0).Sub(sampled)
+		if remaining <= 0 {
+			if status, res := resolve(ctx); status != 0 {
+				return status, res
+			}
+			return 409, result{r, "SLOT_CLOSED", ""}
 		}
-		if active != nil {
-			if value(active, "requestId") == r.RequestID {
+		commitCtx, stop := context.WithTimeout(ctx, remaining)
+		err = a.repo.commit(commitCtx, r, code, now)
+		stop()
+		if err == nil {
+			return 201, result{r, "BOOKED", code}
+		}
+		recovery, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+		status, res := resolve(recovery)
+		if status != 0 {
+			cancel()
+			return status, res
+		}
+		if owner(ctx) != "" && codeCollision(err) {
+			cancel()
+			if attempt >= maxCodeAttempts || ctx.Err() != nil {
 				return 503, retry
 			}
-			return 409, result{r, "ACTIVE_ORDER", ""}
+			continue
 		}
-	}
-	if errors.As(err, &canceled) && len(canceled.CancellationReasons) == count {
-		reasons := canceled.CancellationReasons
-		if aws.ToString(reasons[1].Code) != "None" || count == 4 && aws.ToString(reasons[2].Code) != "None" {
-			return 503, retry
-		}
-		if aws.ToString(reasons[0].Code) == "ConditionalCheckFailed" {
-			failed, valid := decodeSlot(reasons[0].Item, r.SlotID, now)
-			if valid && !failed.Open {
-				return 409, result{r, "SLOT_CLOSED", ""}
+		defer cancel()
+		var canceled *types.TransactionCanceledException
+		count := 2
+		if owner(ctx) != "" {
+			count = 5
+			active, e := a.repo.read(recovery, activeKey(ctx))
+			if e != nil {
+				return 503, retry
 			}
-			if valid && failed.Remaining == 0 {
-				return 409, result{r, "SLOT_FULL", ""}
+			if active != nil {
+				if value(active, "requestId") == r.RequestID {
+					return 503, retry
+				}
+				return 409, result{r, "ACTIVE_ORDER", ""}
 			}
 		}
-		if count == 4 && aws.ToString(reasons[3].Code) == "ConditionalCheckFailed" {
-			if d, ok := readDish(reasons[3].Item); ok {
-				if reason := itemConflict(d, r); reason != "" {
-					return 409, result{r, reason, ""}
+		if errors.As(err, &canceled) && len(canceled.CancellationReasons) == count {
+			reasons := canceled.CancellationReasons
+			if aws.ToString(reasons[1].Code) != "None" || count == 5 && aws.ToString(reasons[2].Code) != "None" {
+				return 503, retry
+			}
+			if aws.ToString(reasons[0].Code) == "ConditionalCheckFailed" {
+				failed, valid := decodeSlot(reasons[0].Item, r.SlotID, now)
+				if valid && !failed.Open {
+					return 409, result{r, "SLOT_CLOSED", ""}
+				}
+				if valid && failed.Remaining == 0 {
+					return 409, result{r, "SLOT_FULL", ""}
+				}
+			}
+			if count == 5 && aws.ToString(reasons[3].Code) == "ConditionalCheckFailed" {
+				if d, ok := readDish(reasons[3].Item); ok {
+					if reason := itemConflict(d, r); reason != "" {
+						return 409, result{r, reason, ""}
+					}
 				}
 			}
 		}
+		return 503, retry
 	}
-	return 503, retry
 }
 
 func (a app) routes() http.Handler {

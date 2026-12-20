@@ -70,6 +70,9 @@ func (s store) seedMenu(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if err := s.ensurePickupClaims(ctx, rows); err != nil {
+		return err
+	}
 	counts := map[string]int64{}
 	for _, row := range rows {
 		if strings.HasPrefix(value(row, "pk"), "BOOKING#") && strings.HasPrefix(value(row, "slotId"), serviceDate()+"-") {

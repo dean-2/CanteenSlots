@@ -27,7 +27,7 @@ func menuFixture(t *testing.T) *fair {
 	s := fixture(t, "")
 	f := &fair{store: s, sessions: map[string]session{}, push: &alerts{devices: map[string]device{}}}
 	for user := range roles {
-		f.sessions[user] = session{user, time.Now().Add(time.Hour)}
+		f.sessions[user] = session{user: user, until: time.Now().Add(time.Hour)}
 	}
 	return f
 }
@@ -70,6 +70,15 @@ func checkTotals(t *testing.T, s store, orders, claims, audits int) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	codes := map[string]string{}
+	for _, row := range rows {
+		if pk := value(row, "pk"); strings.HasPrefix(pk, "PICKUP#") {
+			codes[pk] = value(row, "bookingKey")
+		}
+	}
+	if len(codes) != orders {
+		t.Fatalf("got %d code claims for %d orders", len(codes), orders)
+	}
 	sold := map[string]int64{}
 	used := map[string]int64{}
 	for _, row := range rows {
@@ -82,6 +91,9 @@ func checkTotals(t *testing.T, s store, orders, claims, audits int) {
 				t.Fatal("wrong actor")
 			}
 		case "BOOKING":
+			if codes["PICKUP#"+value(row, "pickupCode")] != value(row, "pk") {
+				t.Fatal("missing or mismatched pickup claim")
+			}
 			orders--
 			sold[bookedItem(row).ItemID]++
 			used[value(row, "slotId")]++
