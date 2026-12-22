@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Exercise the combined working files without touching either live preview.
 set -euo pipefail
-cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
 build=$(mktemp -d)
 cp -R main.go go.{mod,sum} internal web "$build/"
 # Change only the private copy. Keep the application's loopback restriction.
@@ -18,7 +18,7 @@ for attempt in {1..60}; do
     kill -0 "$pid"
     if curl -fs http://127.0.0.1:18281/api/session >/dev/null &&
        curl -fs http://127.0.0.1:18291/api/session >/dev/null; then
-        node qa/recovery.cjs
+        node scripts/qa/recovery.cjs
         exit
     fi
     sleep 0.5

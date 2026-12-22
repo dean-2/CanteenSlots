@@ -64,13 +64,13 @@ The browser keeps the original request ID until it receives confirmation. Retryi
 | [main.go](main.go) | Application entry point |
 | [internal/server/](internal/server/) | Go handlers, storage, reservations, alerts and tests |
 | [web/](web/) | HTML, CSS, JavaScript, service worker and embedded assets |
-| [scripts/](scripts/) | Local startup and database restart checks |
-| [qa/](qa/) | Browser and service worker tests |
+| [scripts/](scripts/) | Local preview and database restart scripts for Bash and PowerShell |
+| [scripts/qa/](scripts/qa/) | Browser and service worker tests with their own npm dependencies |
+| [scripts/deploy/](scripts/deploy/) | [Startup script](scripts/deploy/start.sh) for the app and database adapter |
 | [compose.yaml](compose.yaml) | Local ExtendDB database service |
 | [Dockerfile](Dockerfile) | Builds the Go app and packages it with the ExtendDB PostgreSQL adapter |
-| [deploy/](deploy/) | [Startup script](deploy/start.sh) for the app and database adapter |
 | [render.yaml](render.yaml) | Render service configuration and health check |
-| [docs/](docs/) | [Testing instructions](docs/testing.md) and [dependency notices](docs/THIRD_PARTY_NOTICES.txt) |
+| [docs/](docs/) | [Testing instructions](docs/testing.md), [Render setup](docs/render.md) and [dependency notices](docs/THIRD_PARTY_NOTICES.txt) |
 
 ## Render preview
 

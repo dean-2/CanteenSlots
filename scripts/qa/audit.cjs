@@ -15,7 +15,7 @@ async function audit(browser) {
   let fail=false, slow=true, abort=false, posted, action, requestedPage, after;
   await page.route("**/*",async r=>{
     const path=new URL(r.request().url()).pathname;
-    if (path==="/" || path==="/app.js") return r.fulfill({path:join(__dirname,"../web",path==="/"?"index.html":"app.js")});
+    if (path==="/" || path==="/app.js") return r.fulfill({path:join(__dirname,"../../web",path==="/"?"index.html":"app.js")});
     if(path==="/api/session"){
       if(abort)return r.abort();
       if(slow)await new Promise(done=>setTimeout(done,1500));

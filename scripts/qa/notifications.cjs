@@ -16,7 +16,7 @@ const registration = {
   },
 };
 let opened;
-vm.runInNewContext(fs.readFileSync(__dirname + "/../web/sw.js", "utf8"), {
+vm.runInNewContext(fs.readFileSync(__dirname + "/../../web/sw.js", "utf8"), {
   self: {registration, addEventListener(name, fn) { handlers[name] = fn; }},
   crypto: {randomUUID}, clients: {async openWindow(path) { opened = path; }},
 });

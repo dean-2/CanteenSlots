@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Private TLS build with a synthetic mailbox. No live credentials or network mail.
 set -euo pipefail
-cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
 build=$(mktemp -d)
 trap 'if [[ -n ${pid:-} ]]; then kill "$pid" 2>/dev/null || true; fi; rm -rf -- "$build"' EXIT
 cp -R main.go go.{mod,sum} internal web "$build/"
@@ -26,4 +26,4 @@ grep -q TEST_INBOX "$build/internal/server/email.go"
 (cd "$build" && go build -o test-server .)
 "$build/test-server" &
 pid=$!
-node qa/email.cjs "$id"
+node scripts/qa/email.cjs "$id"

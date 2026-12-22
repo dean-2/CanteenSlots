@@ -12,5 +12,8 @@ internal/server/*_test.go
 !web/app.js
 !web/sw.js
 !web/winter-fair.png
-!deploy/
-!deploy/start.sh
+!scripts/
+scripts/*
+!scripts/deploy/
+scripts/deploy/*
+!scripts/deploy/start.sh

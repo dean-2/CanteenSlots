@@ -4,7 +4,7 @@ Run commands from the repository root after [starting ExtendDB](../README.md#run
 
 ## Linux checks
 
-Use the pinned Compose database on loopback. Tests use independent fixtures. Leave the persistence test variables unset for normal runs. The browser suites need Node.js 20 or later, npm and Chromium at `/usr/bin/chromium`. The application itself has no Node.js runtime dependency. Browser tests use [Playwright Core](https://github.com/microsoft/playwright) under Apache-2.0. The pinned version is in [qa/package-lock.json](../qa/package-lock.json).
+Use the pinned Compose database on loopback. Tests use independent fixtures. Leave the persistence test variables unset for normal runs. The browser suites need Node.js 20 or later, npm and Chromium at `/usr/bin/chromium`. The application itself has no Node.js runtime dependency. Browser tests use [Playwright Core](https://github.com/microsoft/playwright) under Apache-2.0. The pinned version is in [scripts/qa/package-lock.json](../scripts/qa/package-lock.json).
 
 ```bash
 export CANTEEN_STORE=local EXTENDDB_ENDPOINT=http://127.0.0.1:18080
@@ -15,14 +15,14 @@ go vet ./...
 go vet -tags=integration ./...
 go test -count=1 ./...
 go test -race -tags=integration -count=1 ./...
-npm ci --prefix qa --ignore-scripts
+npm ci --prefix scripts/qa --ignore-scripts
 node --check web/app.js
 node --check web/sw.js
-node qa/notifications.cjs
-node qa/audit.cjs
-./qa/registration.sh
-./qa/email.sh
-./qa/recovery.sh
+node scripts/qa/notifications.cjs
+node scripts/qa/audit.cjs
+./scripts/qa/registration.sh
+./scripts/qa/email.sh
+./scripts/qa/recovery.sh
 ./scripts/restart-check.sh
 ```
 
@@ -50,11 +50,11 @@ For a second check, leave the delay notification untouched and keep the student 
 
 ## HTTPS account checks
 
-Run `./qa/email.sh --no-email` to test domain-free signup, rejection of demo credentials and disabled recovery. Run `./qa/email.sh` for the optional code flow with OpenSSL and the Linux browser prerequisites. It uses ports 18581 and 18591, a temporary certificate, independent local tables and a synthetic inbox in a private build. It waits through the full one-minute cooldown. No Resend credentials or live delivery are needed. The temporary directory is removed on exit. The isolated test tables remain in the local database.
+Run `./scripts/qa/email.sh --no-email` to test domain-free signup, rejection of demo credentials and disabled recovery. Run `./scripts/qa/email.sh` for the optional code flow with OpenSSL and the Linux browser prerequisites. It uses ports 18581 and 18591, a temporary certificate, independent local tables and a synthetic inbox in a private build. It waits through the full one-minute cooldown. No Resend credentials or live delivery are needed. The temporary directory is removed on exit. The isolated test tables remain in the local database.
 
 
 ## Audit regression checks
 
-Run `node qa/audit.cjs` after installing the QA dependencies. Chromium intercepts every request locally. Synthetic sessions and a 320×568 viewport exercise registration errors, CSS zoom, startup failures, retry, stale selection, elapsed tickets, closed windows, delay limits, history cursors and menu draft conflicts. The draft checks cover both availability directions, retaining a selected file, and refreshing untouched price, diet, image and stock fields. CSS zoom does not certify native zoom or assistive technology.
+Run `node scripts/qa/audit.cjs` after installing the QA dependencies. Chromium intercepts every request locally. Synthetic sessions and a 320×568 viewport exercise registration errors, CSS zoom, startup failures, retry, stale selection, elapsed tickets, closed windows, delay limits, history cursors and menu draft conflicts. The draft checks cover both availability directions, retaining a selected file, and refreshing untouched price, diet, image and stock fields. CSS zoom does not certify native zoom or assistive technology.
 
 The integration suite includes TestMissedPickupAndDashboard, TestEarlyMissedPickup, TestDashboardPagination and TestDashboardCursorHTTP. Each storage fixture uses its own local table. They cover terminal state, stock and capacity, active-order release, date checks, role visibility, expired delay rejection, insertion between page requests, cursor validation and retries. Verify a physical phone separately when available.
