@@ -10,19 +10,24 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
+
+	"canteenslots/internal/auth"
+	"canteenslots/internal/booking"
+	"canteenslots/internal/booking/schedule"
+	"canteenslots/internal/storage"
 )
 
 func TestPickupContention(t *testing.T) {
 	f := menuFixture(t)
-	a := app{f.store, time.Now}
+	a := booking.Service{Repo: f.Store, Now: time.Now}
 	start := make(chan struct{})
 	ready := make(chan struct{}, 2)
-	done := make(chan result, 2)
+	done := make(chan booking.Result, 2)
 	for i, user := range []string{"asha", "dev"} {
-		ctx := context.WithValue(t.Context(), identityKey{}, user)
+		ctx := context.WithValue(t.Context(), auth.IdentityKey{}, user)
 		go func() {
 			calls := 0
-			_, res := a.reserveWithCodes(ctx, request{RequestID: one, SlotID: windows[1]}, func() string {
+			_, res := a.ReserveWithCodes(ctx, booking.Request{RequestID: one, SlotID: schedule.Calendar.Windows[1]}, func() string {
 				calls++
 				if calls == 1 {
 					ready <- struct{}{}
@@ -47,12 +52,12 @@ func TestPickupContention(t *testing.T) {
 	if x.Status != "BOOKED" || y.Status != "BOOKED" || x.Code == y.Code || x.Code != "ABCDEFGH" && y.Code != "ABCDEFGH" {
 		t.Fatalf("collision handling: %s %s", x.Status, y.Status)
 	}
-	checkTotals(t, f.store, 2, 2, 0)
+	checkTotals(t, f.Store, 2, 2, 0)
 	for _, user := range []string{"asha", "dev"} {
-		ctx := context.WithValue(t.Context(), identityKey{}, user)
-		status, res := a.reserveWithCodes(ctx, request{RequestID: one, SlotID: windows[1]}, func() string { t.Fatal("replay generated code"); return "" })
-		claim, err := f.read(ctx, "PICKUP#"+res.Code)
-		if err != nil || status != 200 || value(claim, "bookingKey") != bookingKey(ctx, one) {
+		ctx := context.WithValue(t.Context(), auth.IdentityKey{}, user)
+		status, res := a.ReserveWithCodes(ctx, booking.Request{RequestID: one, SlotID: schedule.Calendar.Windows[1]}, func() string { t.Fatal("replay generated code"); return "" })
+		claim, err := f.Read(ctx, "PICKUP#"+res.Code)
+		if err != nil || status != 200 || storage.Value(claim, "bookingKey") != booking.BookingKey(ctx, one) {
 			t.Fatal("invalid claim or replay")
 		}
 		if strings.Contains(api(t, f, "canteen", "GET", "board", nil, 200), res.Code) {
@@ -63,30 +68,30 @@ func TestPickupContention(t *testing.T) {
 
 func TestPickupRetention(t *testing.T) {
 	f := menuFixture(t)
-	a := app{f.store, time.Now}
-	ctx := context.WithValue(t.Context(), identityKey{}, "asha")
+	a := booking.Service{Repo: f.Store, Now: time.Now}
+	ctx := context.WithValue(t.Context(), auth.IdentityKey{}, "asha")
 	fixed := func() string { return "ABCDEFGH" }
-	status, res := a.reserveWithCodes(ctx, request{RequestID: one, SlotID: windows[0]}, fixed)
+	status, res := a.ReserveWithCodes(ctx, booking.Request{RequestID: one, SlotID: schedule.Calendar.Windows[0]}, fixed)
 	if status != 201 {
 		t.Fatal(res.Status)
 	}
-	api(t, f, "canteen", "POST", "action", change{ID: actionID(), Action: "ready", Target: one, Student: "asha"}, 200)
-	api(t, f, "canteen", "POST", "action", change{ID: actionID(), Action: "collect", Target: one, Student: "asha", Revision: 1, Code: res.Code}, 200)
+	api(t, f, "canteen", "POST", "action", booking.Change{ID: actionID(), Action: "ready", Target: one, Student: "asha"}, 200)
+	api(t, f, "canteen", "POST", "action", booking.Change{ID: actionID(), Action: "collect", Target: one, Student: "asha", Revision: 1, Code: res.Code}, 200)
 	calls := 0
-	r := request{RequestID: two, SlotID: windows[1]}
-	status, res = a.reserveWithCodes(ctx, r, func() string { calls++; return fixed() })
-	if status != 503 || res.Status != "RETRY_SAME_REQUEST" || calls != maxCodeAttempts {
+	r := booking.Request{RequestID: two, SlotID: schedule.Calendar.Windows[1]}
+	status, res = a.ReserveWithCodes(ctx, r, func() string { calls++; return fixed() })
+	if status != 503 || res.Status != "RETRY_SAME_REQUEST" || calls != booking.MaxCodeAttempts {
 		t.Fatalf("unexpected exhaustion %d after %d", status, calls)
 	}
-	checkTotals(t, f.store, 1, 0, 2)
+	checkTotals(t, f.Store, 1, 0, 2)
 	calls = 0
-	lost := intercept{f.store, func(c context.Context, r request, code string, n int64) error {
-		if err := f.commit(c, r, code, n); err != nil {
+	lost := intercept{f.Store, func(c context.Context, r booking.Request, code string, n int64) error {
+		if err := f.Commit(c, r, code, n); err != nil {
 			return err
 		}
 		return context.DeadlineExceeded
 	}}
-	status, res = (app{lost, time.Now}).reserveWithCodes(ctx, r, func() string {
+	status, res = (booking.Service{Repo: lost, Now: time.Now}).ReserveWithCodes(ctx, r, func() string {
 		calls++
 		if calls == 1 {
 			return fixed()
@@ -96,45 +101,45 @@ func TestPickupRetention(t *testing.T) {
 	if status != 200 || res.Status != "REPLAYED" || res.Code != "BBBBBBBB" || calls != 2 {
 		t.Fatal("lost response after collision")
 	}
-	checkTotals(t, f.store, 2, 1, 2)
+	checkTotals(t, f.Store, 2, 1, 2)
 }
 
 func TestPickupLegacy(t *testing.T) {
 	s := fixture(t, "")
 	ctx := t.Context()
 	put := func(pk string) {
-		row := item{"pk": str(pk), "pickupCode": str("ABCDEFGH"), "slotId": str(first)}
-		if _, err := s.db.PutItem(ctx, &dynamodb.PutItemInput{TableName: &s.table, Item: row}); err != nil {
+		row := storage.Item{"pk": storage.String(pk), "pickupCode": storage.String("ABCDEFGH"), "slotId": storage.String(schedule.First)}
+		if _, err := s.DB.PutItem(ctx, &dynamodb.PutItemInput{TableName: &s.Name, Item: row}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	put("BOOKING#" + one)
 	for range 2 {
-		if err := s.seedMenu(ctx); err != nil {
+		if err := s.SeedMenu(ctx); err != nil {
 			t.Fatal(err)
 		}
 	}
 	put("BOOKING#dev#" + two)
-	if !errors.Is(s.seedMenu(ctx), errPickupConflict) {
+	if !errors.Is(s.SeedMenu(ctx), booking.ErrPickupConflict) {
 		t.Fatal("duplicate history accepted")
 	}
-	claim, err := s.read(ctx, "PICKUP#ABCDEFGH")
-	if err != nil || value(claim, "bookingKey") != "BOOKING#"+one {
+	claim, err := s.Read(ctx, "PICKUP#ABCDEFGH")
+	if err != nil || storage.Value(claim, "bookingKey") != "BOOKING#"+one {
 		t.Fatal("legacy claim changed")
 	}
 }
 
 func TestPickupCutoff(t *testing.T) {
 	s := fixture(t, "")
-	row, err := s.read(t.Context(), "SLOT#"+later)
+	row, err := s.Read(t.Context(), "SLOT#"+schedule.Later)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cutoff := time.Unix(integer(row, "startsAt"), 0)
+	cutoff := time.Unix(storage.Integer(row, "startsAt"), 0)
 	now := cutoff.Add(-time.Second)
-	ctx := context.WithValue(t.Context(), identityKey{}, "dev")
-	a := app{s, func() time.Time { return now }}
-	_, res := a.reserveWithCodes(ctx, request{RequestID: one, SlotID: later}, func() string { now = cutoff; return "ABCDEFGH" })
+	ctx := context.WithValue(t.Context(), auth.IdentityKey{}, "dev")
+	a := booking.Service{Repo: s, Now: func() time.Time { return now }}
+	_, res := a.ReserveWithCodes(ctx, booking.Request{RequestID: one, SlotID: schedule.Later}, func() string { now = cutoff; return "ABCDEFGH" })
 	if res.Status != "SLOT_CLOSED" {
 		t.Fatal(res.Status)
 	}

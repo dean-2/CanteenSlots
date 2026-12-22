@@ -8,29 +8,40 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
-	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
+
+	"canteenslots/internal/auth"
+	"canteenslots/internal/booking"
+	"canteenslots/internal/booking/schedule"
+	"canteenslots/internal/menu/inventory"
+	"canteenslots/internal/notifications"
+	"canteenslots/internal/storage"
 )
 
 func TestFair(t *testing.T) {
 	// Keep the fixture date independent of the real wall clock.
-	old := windows
-	defer func() { windows = old }()
-	windows = []string{"20991227-1230", "20991227-1245"}
+	old := schedule.Calendar.Windows
+	defer func() { schedule.Calendar.Windows = old }()
+	schedule.Calendar.Windows = []string{"20991227-1230", "20991227-1245"}
 	s := fixture(t, "")
 	t.Setenv("APPDATA", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	for user := range roles {
+	for user := range auth.BuiltinUsers() {
 		t.Setenv("CANTEEN_"+strings.ToUpper(user)+"_PASSWORD", "")
 	}
 	f := newFair(s)
 	pushes := make(chan string, 4)
-	f.push.devices["test"] = device{user: "asha", until: time.Now().Add(time.Hour)}
-	f.push.send = func(_ context.Context, _ device, msg string) (int, error) { pushes <- msg; return 201, nil }
+	f.push.Bind("test", notifications.Device{User: "asha", Until: time.Now().Add(time.Hour)})
+	f.push.Send = func(_ context.Context, _ notifications.Device, msg string) (int, error) {
+		pushes <- msg
+		return 201, nil
+	}
 	student, staff := f.routes(false), f.routes(true)
 	call := func(h http.Handler, ck *http.Cookie, path string, v any) *httptest.ResponseRecorder {
 		data, _ := json.Marshal(v)
@@ -74,23 +85,23 @@ func TestFair(t *testing.T) {
 	check(call(staff, &forged, "board", nil), 401)
 	forged = *op
 	forged.Name = a.Name
-	check(call(student, &forged, "bookings", request{RequestID: one, SlotID: windows[0]}), 401)
-	check(call(staff, op, "bookings", request{RequestID: one, SlotID: windows[0]}), 403)
+	check(call(student, &forged, "bookings", booking.Request{RequestID: one, SlotID: schedule.Calendar.Windows[0]}), 401)
+	check(call(staff, op, "bookings", booking.Request{RequestID: one, SlotID: schedule.Calendar.Windows[0]}), 403)
 	for _, action := range []string{"pause", "resume", "capacity", "delay", "ready", "collect", "missed"} {
-		check(call(student, a, "action", change{ID: actionID(), Action: action}), 403)
+		check(call(student, a, "action", booking.Change{ID: actionID(), Action: action}), 403)
 	}
-	check(call(staff, op, "action", change{ID: actionID(), Action: "unknown"}), 403)
-	oldEvent := key("AUDIT#mira#" + one)
-	oldEvent["actor"] = str("mira")
-	oldEvent["action"] = str("pause")
-	oldEvent["at"] = number(1)
-	if _, err := s.db.PutItem(t.Context(), &dynamodb.PutItemInput{TableName: &s.table, Item: oldEvent}); err != nil {
+	check(call(staff, op, "action", booking.Change{ID: actionID(), Action: "unknown"}), 403)
+	oldEvent := storage.Key("AUDIT#mira#" + one)
+	oldEvent["actor"] = storage.String("mira")
+	oldEvent["action"] = storage.String("pause")
+	oldEvent["at"] = storage.Number(1)
+	if _, err := s.DB.PutItem(t.Context(), &dynamodb.PutItemInput{TableName: &s.Name, Item: oldEvent}); err != nil {
 		t.Fatal(err)
 	}
 
-	id := windows[0]
-	r := request{RequestID: one, SlotID: id}
-	var res result
+	id := schedule.Calendar.Windows[0]
+	r := booking.Request{RequestID: one, SlotID: id}
+	var res booking.Result
 	decode := func(body string, v any) {
 		t.Helper()
 		if err := json.Unmarshal([]byte(body), v); err != nil {
@@ -105,10 +116,10 @@ func TestFair(t *testing.T) {
 	if !strings.Contains(check(call(student, other, "board", nil), 200), res.Code) {
 		t.Fatal("missing booking")
 	}
-	check(call(student, other, "bookings", request{RequestID: two, SlotID: windows[1]}), 409)
+	check(call(student, other, "bookings", booking.Request{RequestID: two, SlotID: schedule.Calendar.Windows[1]}), 409)
 	// Simulate an ambiguous SDK result after a successful owner-scoped transaction.
-	lost := intercept{s, func(ctx context.Context, r request, code string, now int64) error {
-		if err := s.commit(ctx, r, code, now); err != nil {
+	lost := intercept{s, func(ctx context.Context, r booking.Request, code string, now int64) error {
+		if err := s.Commit(ctx, r, code, now); err != nil {
 			return err
 		}
 		return context.DeadlineExceeded
@@ -127,28 +138,28 @@ func TestFair(t *testing.T) {
 		}
 		return check(w, status)
 	}
-	act := func(c change, status int) { t.Helper(); safe(call(staff, op, "action", c), status) }
-	pause := change{ID: actionID(), Action: "pause", Target: id}
+	act := func(c booking.Change, status int) { t.Helper(); safe(call(staff, op, "action", c), status) }
+	pause := booking.Change{ID: actionID(), Action: "pause", Target: id}
 	act(pause, 200)
 	act(pause, 200)
-	act(change{ID: pause.ID, Action: "resume", Target: id, Revision: 1}, 409)
-	act(change{ID: actionID(), Action: "capacity", Target: id, Revision: 1}, 400)
-	act(change{ID: actionID(), Action: "capacity", Target: id, Revision: 1, Amount: 3}, 200)
-	var retry result
+	act(booking.Change{ID: pause.ID, Action: "resume", Target: id, Revision: 1}, 409)
+	act(booking.Change{ID: actionID(), Action: "capacity", Target: id, Revision: 1}, 400)
+	act(booking.Change{ID: actionID(), Action: "capacity", Target: id, Revision: 1, Amount: 3}, 200)
+	var retry booking.Result
 	decode(check(call(student, other, "bookings", r), 200), &retry)
 	if retry.Status != "REPLAYED" || retry.Code != res.Code {
 		t.Fatal("lost booking during pause")
 	}
-	if !strings.Contains(check(call(student, b, "bookings", request{RequestID: two, SlotID: id}), 409), "SLOT_CLOSED") {
+	if !strings.Contains(check(call(student, b, "bookings", booking.Request{RequestID: two, SlotID: id}), 409), "SLOT_CLOSED") {
 		t.Fatal("pause ignored")
 	}
-	act(change{ID: actionID(), Action: "resume", Target: id, Revision: 1, Remaining: 2}, 409)
-	act(change{ID: actionID(), Action: "resume", Target: id, Revision: 2, Remaining: 2}, 200)
-	act(change{ID: actionID(), Action: "delay", Target: id, Revision: 3, Remaining: 2, Amount: 10}, 200)
+	act(booking.Change{ID: actionID(), Action: "resume", Target: id, Revision: 1, Remaining: 2}, 409)
+	act(booking.Change{ID: actionID(), Action: "resume", Target: id, Revision: 2, Remaining: 2}, 200)
+	act(booking.Change{ID: actionID(), Action: "delay", Target: id, Revision: 3, Remaining: 2, Amount: 10}, 200)
 	expectPush(t, pushes, "Updated pickup time for Masala Noodles", res.Code)
-	var second result
-	status, recovered := (app{lost, time.Now}).reserve(context.WithValue(t.Context(), identityKey{}, "dev"), request{RequestID: two, SlotID: id})
-	decode(check(call(student, b, "bookings", request{RequestID: two, SlotID: id}), 200), &second)
+	var second booking.Result
+	status, recovered := (booking.Service{Repo: lost, Now: time.Now}).Reserve(context.WithValue(t.Context(), auth.IdentityKey{}, "dev"), booking.Request{RequestID: two, SlotID: id})
+	decode(check(call(student, b, "bookings", booking.Request{RequestID: two, SlotID: id}), 200), &second)
 	if status != 200 || recovered.Status != "REPLAYED" || recovered.Code != second.Code {
 		t.Fatal("ambiguous transaction did not recover")
 	}
@@ -156,7 +167,7 @@ func TestFair(t *testing.T) {
 		t.Fatal("missing second code")
 	}
 	codes = append(codes, second.Code)
-	collect := change{Action: "collect", Target: one, Student: "asha", Code: res.Code}
+	collect := booking.Change{Action: "collect", Target: one, Student: "asha", Code: res.Code}
 	collect.ID = actionID()
 	lookup := map[string]string{"code": strings.ToLower(res.Code)}
 	check(call(student, a, "pickup", lookup), 403)
@@ -164,7 +175,7 @@ func TestFair(t *testing.T) {
 	safe(call(staff, op, "pickup", map[string]string{"code": "bad"}), 400)
 	safe(call(staff, op, "pickup", lookup), 409)
 	act(collect, 409)
-	act(change{ID: actionID(), Action: "ready", Target: one, Student: "asha"}, 200)
+	act(booking.Change{ID: actionID(), Action: "ready", Target: one, Student: "asha"}, 200)
 	expectPush(t, pushes, "Masala Noodles is ready", res.Code)
 	var preview struct {
 		Name, Item, Student, ID string
@@ -206,7 +217,7 @@ func TestFair(t *testing.T) {
 	wrong.ID, wrong.Code = actionID(), "wrong"
 	act(wrong, 400)
 	type attempt struct {
-		c change
+		c booking.Change
 		w *httptest.ResponseRecorder
 	}
 	done := make(chan attempt, 2)
@@ -225,13 +236,13 @@ func TestFair(t *testing.T) {
 	act(x.c, 200)
 	wrong.ID = x.c.ID
 	act(wrong, 409)
-	check(call(student, a, "bookings", request{RequestID: two, SlotID: windows[1]}), 201)
+	check(call(student, a, "bookings", booking.Request{RequestID: two, SlotID: schedule.Calendar.Windows[1]}), 201)
 	decode(check(call(student, other, "bookings", r), 200), &retry)
 	if retry.Status != "REPLAYED" || retry.Code != res.Code {
 		t.Fatal("lost collected booking")
 	}
-	active, err := s.read(t.Context(), "ACTIVE#asha#frostbite")
-	if err != nil || value(active, "requestId") != two {
+	active, err := s.Read(t.Context(), "ACTIVE#asha#frostbite")
+	if err != nil || storage.Value(active, "requestId") != two {
 		t.Fatal("old replay disturbed current booking")
 	}
 	var history struct {
@@ -258,7 +269,7 @@ func TestFair(t *testing.T) {
 	if seen["mira/pause"] != 1 {
 		t.Fatal("historical actor lost")
 	}
-	for action := range operatorActions {
+	for action := range booking.OperatorActions() {
 		want := 1
 		if action == "missed" {
 			want = 0
@@ -267,7 +278,7 @@ func TestFair(t *testing.T) {
 			t.Fatalf("wrong audit count for %s", action)
 		}
 	}
-	if d := stock(t, s, noodles); d.Accepted != 3 || d.Remaining != 17 {
+	if d := stock(t, s, inventory.Noodles); d.Accepted != 3 || d.Remaining != 17 {
 		t.Fatal("collection or replay disturbed stock")
 	}
 	safe(call(staff, op, "logout", struct{}{}), 200)
@@ -297,19 +308,19 @@ func expectPush(t *testing.T, pushes <-chan string, prefix, code string) {
 func TestAccountRace(t *testing.T) {
 	for _, same := range []bool{true, false} {
 		s := fixture(t, "")
-		a := app{s, clock}
+		a := booking.Service{Repo: s, Now: clock}
 		done := make(chan string, 2)
 		for i, u := range []string{"asha", "dev"} {
-			id := first
+			id := schedule.First
 			if same {
 				u = "asha"
 				if i == 1 {
-					id = later
+					id = schedule.Later
 				}
 			}
-			ctx := context.WithValue(t.Context(), identityKey{}, u)
+			ctx := context.WithValue(t.Context(), auth.IdentityKey{}, u)
 			go func() {
-				_, v := a.reserve(ctx, request{RequestID: []string{one, two}[i], SlotID: id})
+				_, v := a.Reserve(ctx, booking.Request{RequestID: []string{one, two}[i], SlotID: id})
 				done <- v.Status
 			}()
 		}
@@ -321,15 +332,15 @@ func TestAccountRace(t *testing.T) {
 		if x != "BOOKED" || same && y != "ACTIVE_ORDER" || !same && y != "SLOT_FULL" {
 			t.Fail()
 		}
-		rows, err := (&fair{store: s}).scan(t.Context())
+		rows, err := (&fair{Store: s}).Scan(t.Context())
 		if err != nil {
 			t.Fatal(err)
 		}
 		var remaining, bookings, claims int64
 		for _, row := range rows {
-			switch strings.Split(value(row, "pk"), "#")[0] {
+			switch strings.Split(storage.Value(row, "pk"), "#")[0] {
 			case "SLOT":
-				remaining += integer(row, "remaining")
+				remaining += storage.Integer(row, "remaining")
 			case "BOOKING":
 				bookings++
 			case "ACTIVE":
@@ -345,21 +356,24 @@ func TestAccountRace(t *testing.T) {
 func TestOperatorRace(t *testing.T) {
 	for _, action := range []string{"pause", "capacity"} {
 		s := fixture(t, "")
-		f := &fair{store: s}
-		a := app{s, clock}
-		body, _ := json.Marshal(change{ID: actionID(), Action: action, Target: first, Remaining: 1, Amount: 0})
+		f := &fair{Store: s}
+		a := booking.Service{Repo: s, Now: clock}
+		body, _ := json.Marshal(booking.Change{ID: actionID(), Action: action, Target: schedule.First, Remaining: 1, Amount: 0})
 		r := httptest.NewRequest("POST", "/api/action", bytes.NewReader(body))
 		r.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 		done := make(chan int, 1)
-		go func() { f.action(context.WithValue(t.Context(), identityKey{}, "canteen"), w, r); done <- w.Code }()
-		code, _ := a.reserve(context.WithValue(t.Context(), identityKey{}, "asha"), request{RequestID: one, SlotID: first})
+		go func() {
+			f.Action(context.WithValue(t.Context(), auth.IdentityKey{}, "canteen"), f.push.Notify, w, r)
+			done <- w.Code
+		}()
+		code, _ := a.Reserve(context.WithValue(t.Context(), auth.IdentityKey{}, "asha"), booking.Request{RequestID: one, SlotID: schedule.First})
 		operator := <-done
 		if !(code == 201 && operator == 409 || code == 409 && operator == 200) {
 			t.Fatalf("%s: student=%d operator=%d", action, code, operator)
 		}
-		row, e := s.read(t.Context(), "SLOT#"+first)
-		if e != nil || integer(row, "remaining") < 0 || code == 201 && integer(row, "capacity") != 1 {
+		row, e := s.Read(t.Context(), "SLOT#"+schedule.First)
+		if e != nil || storage.Integer(row, "remaining") < 0 || code == 201 && storage.Integer(row, "capacity") != 1 {
 			t.Fatal("invalid capacity")
 		}
 	}

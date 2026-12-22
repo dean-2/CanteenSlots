@@ -2,6 +2,8 @@
 
 Run commands from the repository root after [starting ExtendDB](../README.md#run-locally).
 
+Go tests live beside each feature. Run the full suite with `./...` to include them. Tests that exercise several features through the student and staff portals stay in [internal/server](../internal/server/), including the two-phase restart probe used by both shell scripts.
+
 ## Linux checks
 
 Use the pinned Compose database on loopback. Tests use independent fixtures. Leave the persistence test variables unset for normal runs. The browser suites need Node.js 20 or later, npm and Chromium at `/usr/bin/chromium`. The application itself has no Node.js runtime dependency. Browser tests use [Playwright Core](https://github.com/microsoft/playwright) under Apache-2.0. The pinned version is in [scripts/qa/package-lock.json](../scripts/qa/package-lock.json).
@@ -22,6 +24,7 @@ node scripts/qa/notifications.cjs
 node scripts/qa/audit.cjs
 ./scripts/qa/registration.sh
 ./scripts/qa/email.sh
+./scripts/qa/email.sh --no-email
 ./scripts/qa/recovery.sh
 ./scripts/restart-check.sh
 ```

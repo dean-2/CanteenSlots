@@ -20,9 +20,9 @@ export TEST_INBOX="$build/inbox"
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost -keyout "$CANTEEN_TLS_KEY" -out "$CANTEEN_TLS_CERT" 2>/dev/null
 id=$(tr -d '-' </proc/sys/kernel/random/uuid)
 sed -i "s/:8080/:18581/g; s/:8090/:18591/g; s/CanteenVerifiedV2/CanteenMailTest_${id}_verified/g; s/CanteenUnverifiedV2/CanteenMailTest_${id}_unverified/g" "$build/internal/server/server.go"
-sed -i '/^func resend(/a\ return func(_ context.Context, _, _, code string) error {return os.WriteFile(os.Getenv("TEST_INBOX"),[]byte(code),0600)}' "$build/internal/server/email.go"
-sed -i '/^import (/a\ "os"' "$build/internal/server/email.go"
-grep -q TEST_INBOX "$build/internal/server/email.go"
+sed -i '/^func Resend(/a\ return func(_ context.Context, _, _, code string) error {return os.WriteFile(os.Getenv("TEST_INBOX"),[]byte(code),0600)}' "$build/internal/auth/email.go"
+sed -i '/^import (/a\ "os"' "$build/internal/auth/email.go"
+grep -q TEST_INBOX "$build/internal/auth/email.go"
 (cd "$build" && go build -o test-server .)
 "$build/test-server" &
 pid=$!

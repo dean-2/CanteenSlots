@@ -4,13 +4,16 @@ package server
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
+
+	"canteenslots/internal/booking"
+	"canteenslots/internal/booking/schedule"
+	"canteenslots/internal/menu/inventory"
+	"canteenslots/internal/notifications"
 )
 
 func TestRenderedAccount(t *testing.T) {
@@ -28,7 +31,7 @@ func TestRenderedAccount(t *testing.T) {
 			r.Header.Add("X-Canteen-Account", account)
 		}
 		if user != "" {
-			r.AddCookie(&http.Cookie{Name: portal + f.table, Value: user})
+			r.AddCookie(&http.Cookie{Name: portal + f.Name, Value: user})
 		}
 		w := httptest.NewRecorder()
 		f.routes(staff).ServeHTTP(w, r)
@@ -40,25 +43,25 @@ func TestRenderedAccount(t *testing.T) {
 			t.Fatalf("expected account conflict without cookie change, got HTTP %d", w.Code)
 		}
 	}
-	payload, err := json.Marshal(request{RequestID: one, SlotID: windows[0], ItemID: "steamed-momos", ItemVersion: 1})
+	payload, err := json.Marshal(booking.Request{RequestID: one, SlotID: schedule.Calendar.Windows[0], ItemID: "steamed-momos", ItemVersion: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, accounts := range [][]string{{"dev"}, {""}, {"asha", "dev"}, {"asha", "asha"}} {
 		rejected(call("asha", "POST", "bookings", string(payload), accounts...))
 	}
-	f.push.devices["asha"] = device{user: "asha"}
+	f.push.Bind("asha", notifications.Device{User: "asha"})
 	rejected(call("asha", "POST", "alerts", "{}", "dev"))
 	rejected(call("asha", "POST", "logout", "", "dev"))
-	if f.sessions["asha"].user != "asha" || f.push.devices["asha"].user != "asha" {
+	if user, _ := f.push.Binding("asha"); f.sessions["asha"].User != "asha" || user != "asha" {
 		t.Fatal("stale tab changed session or push binding")
 	}
 	for _, route := range []struct{ method, path string }{
-		{"POST", "menu"}, {"PATCH", "menu/" + noodles}, {"POST", "images"}, {"POST", "action"}, {"POST", "logout"},
+		{"POST", "menu"}, {"PATCH", "menu/" + inventory.Noodles}, {"POST", "images"}, {"POST", "action"}, {"POST", "logout"},
 	} {
 		rejected(call("canteen", route.method, route.path, "", "asha"))
 	}
-	if f.sessions["canteen"].user != "canteen" {
+	if f.sessions["canteen"].User != "canteen" {
 		t.Fatal("stale logout removed operator")
 	}
 	if call("", "POST", "bookings", string(payload), "dev").Code != 401 || call("asha", "POST", "action", "{}", "asha").Code != 403 {
@@ -67,22 +70,22 @@ func TestRenderedAccount(t *testing.T) {
 	if call("asha", "GET", "board", "", "dev").Code != 200 || call("asha", "POST", "login", "{}", "dev").Code != 401 {
 		t.Fatal("guard applied to read or login")
 	}
-	checkTotals(t, f.store, 0, 0, 0)
+	checkTotals(t, f.Store, 0, 0, 0)
 	booked := call("dev", "POST", "bookings", string(payload), "dev")
 	if booked.Code != 201 {
 		t.Fatalf("owner booking HTTP %d", booked.Code)
 	}
 	rejected(call("asha", "POST", "bookings", string(payload), "dev"))
 	replay := call("dev", "POST", "bookings", string(payload))
-	var ticket result
+	var ticket booking.Result
 	if json.Unmarshal(booked.Body.Bytes(), &ticket) != nil || ticket.Code == "" || replay.Code != 200 || !bytes.Contains(replay.Body.Bytes(), []byte(ticket.Code)) {
 		t.Fatal("owner replay failed")
 	}
 	if strings.Contains(api(t, f, "asha", "GET", "board", nil, 200), ticket.Code) {
 		t.Fatal("booking leaked")
 	}
-	checkTotals(t, f.store, 1, 1, 0)
-	if call("asha", "POST", "logout", "", "asha").Code != 200 || f.sessions["asha"].user != "" {
+	checkTotals(t, f.Store, 1, 1, 0)
+	if call("asha", "POST", "logout", "", "asha").Code != 200 || f.sessions["asha"].User != "" {
 		t.Fatal("matching logout failed")
 	}
 }
@@ -103,7 +106,7 @@ func (b *switchOnRead) Read(p []byte) (int, error) {
 
 func TestAlertRebindAfterLogout(t *testing.T) {
 	f := menuFixture(t)
-	f.push.public = "fixture"
+	f.push.Public = "fixture"
 	sub := map[string]any{"endpoint": "https://fcm.googleapis.com/fixture", "keys": map[string]string{"auth": "mock", "p256dh": "mock"}}
 	body, _ := json.Marshal(sub)
 	old := &switchOnRead{strings.NewReader(string(body)), func() {
@@ -113,36 +116,10 @@ func TestAlertRebindAfterLogout(t *testing.T) {
 	r := httptest.NewRequest("POST", "/api/alerts", old)
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("X-Canteen-Account", "asha")
-	r.AddCookie(&http.Cookie{Name: "student_" + f.table, Value: "asha"})
+	r.AddCookie(&http.Cookie{Name: "student_" + f.Name, Value: "asha"})
 	w := httptest.NewRecorder()
 	f.routes(false).ServeHTTP(w, r)
-	if w.Code != http.StatusUnauthorized || len(f.push.devices) != 1 || f.push.devices["dev"].user != "dev" {
-		t.Fatalf("stale subscription HTTP %d, current binding preserved: %t", w.Code, f.push.devices["dev"].user == "dev")
-	}
-}
-
-func TestAlertDeliveryRechecksBinding(t *testing.T) {
-	a := &alerts{devices: map[string]device{}}
-	old := device{user: "asha", until: time.Now().Add(time.Hour)}
-	old.sub.Endpoint = "https://fcm.googleapis.com/old"
-	fresh := old
-	fresh.sub.Endpoint = "https://fcm.googleapis.com/new"
-	calls := 0
-	a.send = func(_ context.Context, _ device, _ string) (int, error) {
-		calls++
-		a.Lock()
-		a.devices["test"] = fresh
-		a.Unlock()
-		return http.StatusGone, nil
-	}
-	a.devices["test"] = old
-	a.deliver(t.Context(), "test", old, "fixture")
-	a.deliver(t.Context(), "test", old, "fixture")
-	if calls != 1 || a.devices["test"] != fresh {
-		t.Fatal("old dispatch replaced or sent to a stale subscription")
-	}
-	a.deliver(t.Context(), "test", fresh, "fixture")
-	if calls != 2 || len(a.devices) != 0 {
-		t.Fatal("gone subscription not removed")
+	if user, count := f.push.Binding("dev"); w.Code != http.StatusUnauthorized || count != 1 || user != "dev" {
+		t.Fatalf("stale subscription HTTP %d, current binding preserved: %t", w.Code, user == "dev")
 	}
 }

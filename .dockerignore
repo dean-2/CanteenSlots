@@ -3,9 +3,9 @@
 !go.sum
 !main.go
 !internal/
-!internal/server/
-!internal/server/*.go
-internal/server/*_test.go
+internal/**
+!internal/**/*.go
+internal/**/*_test.go
 !web/
 !web/assets.go
 !web/index.html

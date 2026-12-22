@@ -3,24 +3,12 @@ package server
 import (
 	"net/http/httptest"
 	"testing"
-	"time"
+
+	"canteenslots/internal/storage"
 )
 
-func TestAuthWindow(t *testing.T) {
-	var l authLimit
-	now := time.Now()
-	for i := 0; i < 10; i++ {
-		if l.reserve(now.Add(time.Duration(i)*time.Second)) != 0 {
-			t.Fatal("early rejection")
-		}
-	}
-	if l.reserve(now.Add(59*time.Second)) != time.Second || l.reserve(now.Add(time.Minute)) != 0 || l.reserve(now.Add(time.Minute)) != time.Second {
-		t.Fatal("rolling expiry")
-	}
-}
-
 func TestAuthBudgets(t *testing.T) {
-	f := &fair{accounts: &store{}}
+	f := &fair{accounts: &storage.Table{}}
 	student, staff := f.routes(false), f.routes(true)
 	for _, tc := range []struct {
 		staff bool

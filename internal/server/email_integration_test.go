@@ -7,14 +7,18 @@ import (
 	"net/http"
 	"testing"
 	"time"
+
+	"canteenslots/internal/auth"
+	"canteenslots/internal/notifications"
+	"canteenslots/internal/storage"
 )
 
 func TestMailboxFlow(t *testing.T) {
 	f := menuFixture(t)
-	a := accountFixture(t, f.store)
+	a := accountFixture(t, f.Store)
 	f.accounts = &a
 	var code string
-	f.codes.send = func(_ context.Context, to, subject, body string) error { code = body; return nil }
+	f.codes.Send = func(_ context.Context, to, subject, body string) error { code = body; return nil }
 	call := func(path string, body any, want int) *http.Cookie {
 		t.Helper()
 		w := studentRequest(f, false, nil, path, body)
@@ -40,7 +44,7 @@ func TestMailboxFlow(t *testing.T) {
 	reset := map[string]string{"email": in.Email, "password": "new pass", "code": code}
 	call("reset-password", reset, 400)
 	signup := struct {
-		registration
+		auth.Registration
 		Code string
 	}{in, code}
 	call("register", signup, 201)
@@ -55,20 +59,18 @@ func TestMailboxFlow(t *testing.T) {
 	call("register", other, 400)
 	login := map[string]string{"user": in.Email, "password": in.Password}
 	one, two := call("login", login, 200), call("login", login, 200)
-	f.push.devices[one.Value] = device{}
-	c := f.codes.pending[in.Email]
-	c.created = time.Now().Add(-time.Minute)
-	f.codes.pending[in.Email] = c
+	f.push.Bind(one.Value, notifications.Device{})
+	f.codes.Now = func() time.Time { return time.Now().Add(time.Minute) }
 	req["purpose"] = "reset"
 	call("email-code", req, 200)
 	reset["code"] = code
-	missing := store{a.db, a.table + "_missing"}
+	missing := storage.Table{DB: a.DB, Name: a.Name + "_missing"}
 	f.accounts = &missing
 	call("reset-password", reset, 503)
 	f.accounts = &a
 	call("reset-password", reset, 200)
 	call("reset-password", reset, 400)
-	if f.sessions[one.Value].user != "" || f.sessions[two.Value].user != "" || len(f.push.devices) != 0 {
+	if _, count := f.push.Binding(one.Value); f.sessions[one.Value].User != "" || f.sessions[two.Value].User != "" || count != 0 {
 		t.Fatal("session survived reset")
 	}
 	call("login", login, 401)

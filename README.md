@@ -62,7 +62,15 @@ The browser keeps the original request ID until it receives confirmation. Retryi
 | Path | Contents |
 | --- | --- |
 | [main.go](main.go) | Application entry point |
-| [internal/server/](internal/server/) | Go handlers, storage, reservations, alerts and tests |
+| [internal/server/](internal/server/) | Startup, HTTP routes, sessions, portal permissions and cross-feature tests |
+| [internal/auth/](internal/auth/) | Registration, passwords, roles, rate limits and email codes |
+| [internal/booking/](internal/booking/) | Reservations, transactions, pickup, staff actions and the shared [schedule](internal/booking/schedule/) |
+| [internal/menu/](internal/menu/) | Menu edits, photos and daily [inventory](internal/menu/inventory/) |
+| [internal/dashboard/](internal/dashboard/) | Cached board rows, history and pagination |
+| [internal/notifications/](internal/notifications/) | Device bindings and Web Push delivery |
+| [internal/storage/](internal/storage/) | Local database client, table operations and attribute helpers |
+| [internal/deployment/](internal/deployment/) | Production configuration, cloud client selection and Render adapter |
+| [internal/httpapi/](internal/httpapi/) | Shared JSON request and response helpers |
 | [web/](web/) | HTML, CSS, JavaScript, service worker and embedded assets |
 | [scripts/](scripts/) | Local preview and database restart scripts for Bash and PowerShell |
 | [scripts/qa/](scripts/qa/) | Browser and service worker tests with their own npm dependencies |
